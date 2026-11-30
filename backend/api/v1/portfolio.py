@@ -28,7 +28,10 @@ from backend.schemas.portfolio import (
     PortfolioOverviewResponse,
 )
 from backend.schemas.ref_data import ChartSettingsDTO
-from backend.services.agent_orchestrator import generate_portfolio_overview_commentary
+from backend.services.agent_orchestrator import (
+    generate_portfolio_overview_commentary,
+    resolve_latest_fallback_warning,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,28 +82,10 @@ def get_portfolio_overview(
             currency=currency,
             timeframe=timeframe,
         )
-    # Enrich with fallback_warning if Gemini credits are exhausted or fallback is active
-    from sqlalchemy import desc, select
-
-    from backend.db.models import AgentAnalystOutput, AgentCommitteeRun
-
-    latest_out = db.scalar(
-        select(AgentAnalystOutput).order_by(desc(AgentAnalystOutput.created_at), desc(AgentAnalystOutput.id)).limit(1)
-    )
-    if latest_out and latest_out.structured_metrics and latest_out.structured_metrics.get("fallback_warning"):
-        data["fallback_warning"] = latest_out.structured_metrics["fallback_warning"]
-    else:
-        latest_run = db.scalar(
-            select(AgentCommitteeRun).order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id)).limit(1)
-        )
-        if latest_run and (
-            latest_run.model == "fallback"
-            or latest_run.provider == "fallback"
-            or (latest_run.executive_summary and "Deterministic fallback" in latest_run.executive_summary)
-        ):
-            data["fallback_warning"] = (
-                "Google Gemini credits depleted (402 RESOURCE_EXHAUSTED). Operating in deterministic fallback mode."
-            )
+    # Enrich with fallback_warning strictly from the latest committee run
+    latest_fallback = resolve_latest_fallback_warning(db, user_id=uid)
+    if latest_fallback:
+        data["fallback_warning"] = latest_fallback
 
     return data
 

@@ -58,6 +58,18 @@ class Settings(BaseSettings):
         default="gemini-4-neon",
         alias="GEMINI_DEFAULT_MODEL",
     )
+    gemini_transient_max_retries: int = Field(
+        default=2,
+        alias="GEMINI_TRANSIENT_MAX_RETRIES",
+    )
+    gemini_retry_backoff_seconds: float = Field(
+        default=1.5,
+        alias="GEMINI_RETRY_BACKOFF_SECONDS",
+    )
+    gemini_http_timeout_seconds: float = Field(
+        default=90.0,
+        alias="GEMINI_HTTP_TIMEOUT_SECONDS",
+    )
     kimi_api_key: str = Field(default="", alias="KIMI_API_KEY")
     kimi_base_url: str = Field(
         default="https://api.moonshot.ai/v1",
