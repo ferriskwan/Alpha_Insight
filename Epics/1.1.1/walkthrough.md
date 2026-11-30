@@ -88,6 +88,18 @@ This walkthrough documents the implementation and verification for Epic 1.1.1 on
   - **Market Breadcrumb Indicator**: In Quadrants sort mode, displays an informative rotation breadth strip: `RRG Rotation Order: Leading (N) -> Weakening (N) -> Improving (N) -> Lagging (N)` with live sector counts in each state.
   - **Quadrant Badges**: Integrated distinct styled quadrant badges on each sector tile (`Leading`, `Weakening`, `Improving`, `Lagging`).
 
+### Requirement 7: Capital Flow Type & Signed Amount Resolution for FX Transactions
+- **Files Modified**:
+  - [`frontend/src/components/portfolio/TransactionsView.tsx`](file:///c:/Users/ferri/devt/Alpha_Insight/frontend/src/components/portfolio/TransactionsView.tsx)
+  - [`frontend/src/components/portfolio/PortfolioOverview.tsx`](file:///c:/Users/ferri/devt/Alpha_Insight/frontend/src/components/portfolio/PortfolioOverview.tsx)
+  - [`tests/frontend/transactions_capital_cost_crud.test.tsx`](file:///c:/Users/ferri/devt/Alpha_Insight/tests/frontend/transactions_capital_cost_crud.test.tsx)
+- **Changes**:
+  - **Root Cause**: `TransactionsView.tsx` evaluated `isDeposit` strictly via `String(c.transtype).toUpperCase() === 'D'`. FX records with `transtype === 'F'` and positive inflow amount (e.g., `+$15,391.02 USD`) were evaluated as false, displaying red `WITHDRAWAL` and forced negative sign `-$15,391.02`.
+  - **Resolution**: Updated flow type and sign evaluation:
+    `const isDeposit = rawType === 'D' ? true : rawType === 'W' ? false : amt >= 0;`
+    Positive amounts (`>= 0`) render as `DEPOSIT` with `+$` prefix; negative amounts (`< 0`) render as `WITHDRAWAL` with `-$` prefix.
+  - **Chart 1 Alignment**: Synchronized capital annotation markers in `PortfolioOverview.tsx` so FX inflows and outflows display the matching direction.
+
 ---
 
 ## 2. Verification Results
@@ -96,11 +108,13 @@ This walkthrough documents the implementation and verification for Epic 1.1.1 on
 
 | Test Suite File | Tests Run | Passed | Failed | Execution Time |
 | :--- | :---: | :---: | :---: | :---: |
-| `tests/frontend/transactions_dual_ledger.test.tsx` | 12 | 12 | 0 | 1.37s |
+| `tests/frontend/transactions_dual_ledger.test.tsx` | 12 | 12 | 0 | 1.46s |
 | `tests/frontend/portfolio_overview.test.tsx` | 5 | 5 | 0 | 0.94s |
 | `tests/frontend/epic_1_1.test.tsx` | 4 | 4 | 0 | 0.90s |
-| `tests/frontend/epic_1_1_1.test.tsx` | 9 | 9 | 0 | 1.15s |
-| **Total** | **30** | **30** | **0** | **4.36s** |
+| `tests/frontend/epic_1_1_1.test.tsx` | 9 | 9 | 0 | 1.17s |
+| `tests/frontend/transactions_capital_cost_crud.test.tsx` | 15 | 15 | 0 | 1.64s |
+| `tests/frontend/design_system_audit.test.tsx` | 10 | 10 | 0 | 0.85s |
+| **Total** | **55** | **55** | **0** | **5.01s** |
 
 ### Static Analysis & Type Checking
 - **TypeScript Compilation** (`tsc --noEmit -p frontend/tsconfig.json`): **0 errors (Exit code 0)**.
@@ -130,3 +144,16 @@ This walkthrough documents the implementation and verification for Epic 1.1.1 on
   - `Epics/1.1.1/tasklist.md`
   - `Epics/1.1.1/walkthrough.md`
   - `frontend/src/components/research/SectorComparisonChart.tsx`
+
+### UI Alignment Refinement for Group Aggregations
+- **Adjacent Positioning**: In both Capital and Costs grouped tables, aggregation subtotals were moved from the far right (justify-between) to sit immediately next to the group description ([Group Title] (Count) | [Metrics]).
+- **Trades Metric Card Design Language**: Subtotals are rendered inside structured pill cards (g-white border border-slate-200 shadow-2xs), ensuring visual consistency with the Trades sub-aggregation metrics strip.
+
+### Area F: Dynamic Cost Type Combobox (Free Text Entry & Distinct Extraction)
+- **Combobox Input**: Replaced static `<select>` elements in the **New Cost Ticket** modal and **Edit Cost** modal with native combobox inputs (`<input list="cost-types-datalist">`).
+- **Dynamic Datalist Autocomplete**: `<datalist id="cost-types-datalist">` is dynamically populated from existing distinct values in `costs` plus baseline standards (`Commission`, `Borrow Fee`, `Platform Fee`, `Margin Cost`, `SEC Fee`, `FINRA TAF`, `Stamp Duty`, `Exchange Fee`, `Other`).
+- **Custom Cost Type Creation**: Users can key in any custom cost type (e.g. `Margin Cost`), saving it to PostgreSQL `trans_cost.cost_type` with exact casing.
+- **Grouped View Integration**: Any newly entered cost type automatically forms its own group header, aggregates subtotals, and sorts ascending in Grouped mode.
+- **Files Modified**:
+  - `frontend/src/components/portfolio/TransactionsView.tsx`
+  - `tests/frontend/transactions_capital_cost_crud.test.tsx`

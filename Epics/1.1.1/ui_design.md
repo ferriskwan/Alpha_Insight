@@ -51,3 +51,88 @@
   - Percentage: 2 decimal places (`+12.45%`).
 - In Holdings Donut / Legend:
   - Market values formatted without decimals (`SGD 12,450`).
+
+---
+
+## 4. [Transactions -> Capital] Grouping & Aggregation UI
+
+### 4.1 Toolbar Controls
+- **Segmented View Switcher**:
+  - [ Grouped | List ]
+  - Default: List mode (g-blue-700 text-white shadow-xs on active button).
+- **Group By Chips Bar**:
+  - Group By: label with active pills:
+    - [ Broker x ] [ Account Type x ] [ Currency x ]
+    - Styling: g-blue-50/90 text-blue-900 border border-blue-200 rounded text-xs font-semibold with GripVertical drag handle, left/right move nudges, and X close button.
+  - Available: pool with remaining pills:
+    - [ + Date ]
+    - Styling: g-white hover:bg-blue-50 text-slate-600 hover:text-blue-700 border border-dashed border-slate-300 rounded text-xs
+  - Reset button (RotateCcw icon) restoring default: ['broker', 'accounttype', 'currency'].
+  - Collapse All / Expand All button (ChevronsUpDown icon) toggling all groups.
+
+### 4.2 Group Header Rows
+- **Visual Styling**:
+  - g-slate-50/80 hover:bg-slate-100/80 border-b border-slate-200 transition-colors cursor-pointer
+  - Primary group title in bold text with Chevron icon (ChevronDown when expanded, ChevronRight when collapsed).
+  - Item count badge: 	ext-xs text-slate-500 font-sans (e.g., 4 transfers).
+  - Subtotals strip (right-aligned or pill-based):
+    - DEPOSITS: 	ext-emerald-700 font-bold font-mono (e.g. +,000.00 SGD)
+    - WITHDRAWALS: 	ext-red-700 font-bold font-mono (e.g. -,000.00 SGD)
+    - NET: 	ext-slate-900 font-extrabold font-mono (e.g. Net: +,000.00 SGD)
+    - If multiple currencies exist in a compound group: cleanly render per-currency sub-blocks.
+
+### 4.3 Child Record Rows
+- Follows the existing Capital table schema:
+  - Date | Broker | Flow Type Badge (DEPOSIT / WITHDRAWAL) | Account Type | Amount | Currency | Remarks | Actions (Edit, Delete)
+
+---
+
+## 5. [Transactions -> Costs] Grouping & Aggregation UI
+
+### 5.1 Toolbar Controls
+- **Segmented View Switcher**:
+  - `[ Grouped | List ]`
+  - Default: `List` mode (`bg-blue-700 text-white shadow-xs` on active button).
+- **Group By Chips Bar**:
+  - `Group By:` label with active pills:
+    - Default: `[ Cost Type x ]` `[ Currency x ]`
+    - Styling: `bg-blue-50/90 text-blue-900 border border-blue-200 rounded text-xs font-semibold` with `GripVertical` drag handle, left/right move nudges, and `X` close button.
+  - `Available:` pool with remaining pills:
+    - `[ + Date ]`
+    - Styling: `bg-white hover:bg-blue-50 text-slate-600 hover:text-blue-700 border border-dashed border-slate-300 rounded text-xs`
+  - `Reset` button restoring default (`['cost_type', 'currency']`).
+  - `Collapse All` / `Expand All` button toggling all groups.
+
+### 5.2 Group Header Rows
+- **Visual Styling**:
+  - `bg-slate-50/80 hover:bg-slate-100/80 border-b border-slate-200 transition-colors cursor-pointer`
+  - Primary group title in bold text with Chevron icon (`ChevronDown` when expanded, `ChevronRight` when collapsed).
+  - Item count badge: `text-xs text-slate-500 font-sans` (e.g., `7 costs`).
+  - Subtotals strip (right-aligned):
+    - Currency badge: `getCurrencyBadgeClasses(currency)`
+    - Total Cost Amount: `text-red-700 font-bold font-mono` (e.g. `-$216.00 SGD`).
+  - Sorted ascending by active grouping dimensions.
+
+### 5.3 Child Record Rows
+- Follows existing Costs table schema:
+  - Date | Cost Type | Trade Link | Amount | Currency | Remarks | Actions (Edit, Delete)
+
+---
+
+## 6. [Transactions -> Costs] Dynamic Cost Type Combobox UI
+
+### 6.1 Modal Form Controls
+- **Input Replacement**:
+  - Replace `<select>` in both the **New Cost Ticket Modal** and **Edit Cost Modal** with an `<input>` element connected to a `<datalist id="cost-types-datalist">`.
+  - **Input Styling**:
+    - `w-full px-3 py-1.5 border border-slate-300 rounded font-medium text-slate-800 bg-white focus:ring-1 focus:ring-blue-700 outline-hidden placeholder:text-slate-400`
+    - Placeholder: `Select or type cost type (e.g., Margin Cost)`
+    - Attributes: `list="cost-types-datalist"`, `required`, `maxLength={32}`
+- **Autocomplete Suggestions (`<datalist>`)**:
+  - Populated with distinct values extracted from `costs` plus standard baseline options (`Commission`, `Borrow Fee`, `Platform Fee`, `Margin Cost`, `SEC Fee`, `FINRA TAF`, `Stamp Duty`, `Exchange Fee`, `Other`).
+  - Rendered as `<option value={type} />`.
+  - Native browser combobox behavior: clicking reveals matching options or full list on double-click/down-arrow, while typing freely filters or enters any new custom type.
+
+### 6.2 Table Display & Grouping
+- **List Mode**: Displays exact casing as entered (e.g., `Margin Cost`).
+- **Grouped Mode**: Forms distinct group row with formatted title, item count, and currency subtotal chip.
