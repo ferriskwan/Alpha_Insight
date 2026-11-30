@@ -6,6 +6,7 @@ import asyncio
 import base64
 import logging
 import re
+import time
 from typing import Any, Optional
 
 import httpx
@@ -61,30 +62,82 @@ def get_supported_models() -> list[ModelOptionItem]:
     ]
 
 
+_TRANSIENT_DISCONNECT_MARKERS: tuple[str, ...] = (
+    "server disconnected",
+    "remoteprotocolerror",
+    "connection reset",
+    "broken pipe",
+    "incomplete chunked read",
+)
+
+
+def _is_transient_provider_disconnect(exc: Exception) -> bool:
+    """Return True when an exception indicates a retryable upstream transport drop."""
+    if isinstance(
+        exc,
+        (
+            httpx.RemoteProtocolError,
+            httpx.ReadError,
+            httpx.ConnectError,
+            httpx.ReadTimeout,
+            ConnectionError,
+        ),
+    ):
+        return True
+    err_lower = str(exc).lower()
+    return any(marker in err_lower for marker in _TRANSIENT_DISCONNECT_MARKERS)
+
+
 def _call_gemini_sync(
     api_key: str,
     model: str,
     contents: list[Any],
     use_search_grounding: bool = False,
 ) -> Any:
-    """Invoke Google GenAI synchronously with automatic SSL fallback for Windows Python 3.14."""
+    """Invoke Google GenAI synchronously with bounded retry on transient disconnects and SSL fallback."""
     from google import genai
     from google.genai import types
+
+    settings = get_settings()
+    max_retries = max(0, int(settings.gemini_transient_max_retries))
+    backoff_seconds = max(0.0, float(settings.gemini_retry_backoff_seconds))
+    http_timeout = float(settings.gemini_http_timeout_seconds)
 
     config = (
         types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())])
         if use_search_grounding
         else types.GenerateContentConfig()
     )
-    try:
-        client = genai.Client(api_key=api_key)
-        return client.models.generate_content(model=model, contents=contents, config=config)
-    except Exception as first_err:
-        if "CERTIFICATE_VERIFY_FAILED" in str(first_err) or "SSL" in str(first_err):
-            http_opts = types.HttpOptions(httpx_client=httpx.Client(verify=False, timeout=45.0))
-            fallback_client = genai.Client(api_key=api_key, http_options=http_opts)
-            return fallback_client.models.generate_content(model=model, contents=contents, config=config)
-        raise
+
+    for attempt in range(max_retries + 1):
+        try:
+            client = genai.Client(api_key=api_key)
+            return client.models.generate_content(model=model, contents=contents, config=config)
+        except Exception as first_err:
+            active_err: Exception = first_err
+            if "CERTIFICATE_VERIFY_FAILED" in str(first_err) or "SSL" in str(first_err):
+                try:
+                    http_opts = types.HttpOptions(httpx_client=httpx.Client(verify=False, timeout=http_timeout))
+                    fallback_client = genai.Client(api_key=api_key, http_options=http_opts)
+                    return fallback_client.models.generate_content(model=model, contents=contents, config=config)
+                except Exception as ssl_retry_err:
+                    active_err = ssl_retry_err
+
+            if attempt < max_retries and _is_transient_provider_disconnect(active_err):
+                delay = backoff_seconds * (attempt + 1)
+                logger.warning(
+                    "Transient Gemini transport error on attempt %d/%d (%s); retrying in %.1fs.",
+                    attempt + 1,
+                    max_retries + 1,
+                    active_err,
+                    delay,
+                )
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            raise active_err
+
+    raise RuntimeError("Gemini call exhausted retries without returning a response.")
 
 
 def _extract_grounding_links_from_response(response: Any) -> list[dict[str, str]]:
@@ -155,8 +208,9 @@ async def _invoke_llm_text(
                 return text
         except Exception as exc:
             logger.warning("Kimi specialist call (%s) fell back to deterministic report: %s", role_tag, exc)
+            clean_exc = str(exc)[:100].rstrip(".")
             domain_metrics["fallback_warning"] = (
-                f"Kimi provider error: {str(exc)[:100]}. Operating in deterministic fallback mode."
+                f"Kimi provider error: {clean_exc}. Operating in deterministic fallback mode."
             )
         return _generate_deterministic_role_report(symbol, role_tag, provider, model, domain_metrics, past_outputs)
 
@@ -198,8 +252,9 @@ async def _invoke_llm_text(
                 "Google Gemini rate limit exceeded (429). Operating in deterministic fallback mode."
             )
         else:
+            clean_err = err_str[:100].rstrip(".")
             domain_metrics["fallback_warning"] = (
-                f"Google Gemini provider error: {err_str[:100]}. Operating in deterministic fallback mode."
+                f"Google Gemini provider error: {clean_err}. Operating in deterministic fallback mode."
             )
 
     return _generate_deterministic_role_report(symbol, role_tag, provider, model, domain_metrics, past_outputs)
@@ -1176,6 +1231,58 @@ def _generate_mock_analysis(symbol: str, provider: str, model: str) -> AnalyzeRe
 # In-memory commentary cache keyed by (user_id, date, currency)
 _portfolio_commentary_cache: dict[tuple[int, str, str], dict[str, Any]] = {}
 
+_NEUTRAL_FALLBACK_NOTICE = (
+    "AI provider was unavailable during the latest committee run. Operating in deterministic fallback mode."
+)
+
+
+def resolve_latest_fallback_warning(db: Any, user_id: Optional[int] = None) -> Optional[str]:
+    """Inspect only the latest committee run to determine if fallback mode is currently active.
+
+    Avoids bleeding stale historical provider errors from older runs into Portfolio Overview
+    once a newer committee run has completed cleanly.
+    """
+    from sqlalchemy import desc, select
+
+    from backend.db.models import AgentAnalystOutput, AgentCommitteeRun
+
+    latest_run = None
+    if user_id is not None:
+        latest_run = db.scalar(
+            select(AgentCommitteeRun)
+            .where(AgentCommitteeRun.user_id == user_id)
+            .order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id))
+            .limit(1)
+        )
+    if latest_run is None:
+        latest_run = db.scalar(
+            select(AgentCommitteeRun).order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id)).limit(1)
+        )
+    if latest_run is None:
+        return None
+
+    run_outputs = list(
+        db.scalars(
+            select(AgentAnalystOutput)
+            .where(AgentAnalystOutput.run_id == latest_run.id)
+            .order_by(desc(AgentAnalystOutput.created_at), desc(AgentAnalystOutput.id))
+        ).all()
+    )
+    for out in run_outputs:
+        metrics = out.structured_metrics or {}
+        if metrics.get("fallback_warning"):
+            return str(metrics["fallback_warning"])
+
+    if (
+        latest_run.model == "fallback"
+        or latest_run.provider == "fallback"
+        or (latest_run.executive_summary and "Deterministic fallback" in latest_run.executive_summary)
+        or any(out.markdown_output and "Deterministic fallback" in out.markdown_output for out in run_outputs)
+    ):
+        return _NEUTRAL_FALLBACK_NOTICE
+
+    return None
+
 
 def generate_portfolio_overview_commentary(
     db: Any,
@@ -1327,38 +1434,8 @@ def generate_portfolio_overview_commentary(
         risk_bullets.append(f"Risk committee note — {analyst_insights['risk']}")
     risk_content = "\n".join(f"- {b}" for b in risk_bullets)
 
-    # Detect fallback warning from recent analyst outputs or runs
-    fallback_warning_msg: Optional[str] = None
-    if "recent_outs" in locals():
-        for ro in recent_outs:
-            metrics = ro.structured_metrics or {}
-            if metrics.get("fallback_warning"):
-                fallback_warning_msg = metrics["fallback_warning"]
-                break
-            if ro.markdown_output and "Deterministic fallback" in ro.markdown_output:
-                fallback_warning_msg = (
-                    "Google Gemini credits depleted (402 RESOURCE_EXHAUSTED). Operating in deterministic fallback mode."
-                )
-                break
-
-    if not fallback_warning_msg:
-        from backend.db.models import AgentCommitteeRun
-
-        latest_run = db.scalar(
-            select(AgentCommitteeRun).order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id)).limit(1)
-        )
-        if latest_run:
-            latest_out = db.scalar(
-                select(AgentAnalystOutput).where(AgentAnalystOutput.run_id == latest_run.id).limit(1)
-            )
-            if latest_out and latest_out.structured_metrics and latest_out.structured_metrics.get("fallback_warning"):
-                fallback_warning_msg = latest_out.structured_metrics["fallback_warning"]
-            elif latest_run.model == "fallback" or (
-                latest_run.executive_summary and "Deterministic fallback" in latest_run.executive_summary
-            ):
-                fallback_warning_msg = (
-                    "Google Gemini credits depleted (402 RESOURCE_EXHAUSTED). Operating in deterministic fallback mode."
-                )
+    # Detect fallback warning strictly from the latest committee run (never stale older runs)
+    fallback_warning_msg = resolve_latest_fallback_warning(db, user_id=user_id)
 
     payload = {
         "cached": False,

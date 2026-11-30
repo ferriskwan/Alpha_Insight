@@ -22,6 +22,7 @@ import {
   Rows,
 } from 'lucide-react';
 import apiClient from '../../services/apiClient';
+import ProviderFallbackBanner from '../common/ProviderFallbackBanner';
 import {
   PortfolioOverviewResponse,
   PortfolioCommentaryResponse,
@@ -526,27 +527,8 @@ export const PortfolioOverview: React.FC = () => {
 
   return (
     <div ref={containerRef} className="space-y-4 w-full pb-8">
-      {/* AI Fallback Warning Banner if credits depleted */}
-      {(commentaryData?.fallback_warning || data?.fallback_warning) && (
-        <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-md flex items-start gap-3 shadow-xs">
-          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-          <div className="flex-1 text-xs text-amber-900 leading-relaxed">
-            <span className="font-bold">AI Provider Service Notice: </span>
-            {commentaryData?.fallback_warning || data?.fallback_warning}{' '}
-            <a
-              href="https://ai.studio/projects"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-0.5 font-bold text-amber-950 underline hover:text-amber-800 ml-1"
-            >
-              Manage Billing & Credits ↗
-            </a>
-            <div className="text-[11px] text-amber-800 mt-1">
-              Deterministic fallback analytics applied with standard quantitative technical rules.
-            </div>
-          </div>
-        </div>
-      )}
+      {/* AI Provider Fallback Notice */}
+      <ProviderFallbackBanner warning={commentaryData?.fallback_warning || data?.fallback_warning} />
 
       {/* 1. Header & Parameters Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
@@ -1880,24 +1862,8 @@ export const PortfolioOverview: React.FC = () => {
             )}
           </div>
 
-          {/* Fallback alert banner if Gemini credit exhaustion occurred */}
-          {(commentaryData?.fallback_warning || data?.fallback_warning) && (
-            <div className="p-3 bg-amber-50 border border-amber-300 rounded-lg text-xs text-amber-900 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <div className="leading-snug">
-                <span className="font-bold">Provider Notice: </span>
-                {commentaryData?.fallback_warning || data?.fallback_warning}{' '}
-                <a
-                  href="https://ai.studio/projects"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-0.5 underline font-bold text-amber-950"
-                >
-                  Manage Credits ↗
-                </a>
-              </div>
-            </div>
-          )}
+          {/* Compact Provider Fallback Notice */}
+          <ProviderFallbackBanner warning={commentaryData?.fallback_warning || data?.fallback_warning} compact />
 
           {/* Commentary Quadrants: Grid when stacked below, vertical list when side-by-side */}
           <div className={isStacked ? "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5" : "space-y-3"}>

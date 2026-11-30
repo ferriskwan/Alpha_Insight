@@ -3,7 +3,6 @@ import {
   Layers,
   RefreshCw,
   TrendingUp,
-  AlertTriangle,
   ExternalLink,
   ChevronLeft,
   ChevronRight,
@@ -28,6 +27,7 @@ import {
 import { DisplayedScreenContext } from '../../design-system';
 import SectorComparisonChart from './SectorComparisonChart';
 import ChartComparisonView from '../analyst/ChartComparisonView';
+import ProviderFallbackBanner from '../common/ProviderFallbackBanner';
 
 export interface IndustrySectorViewProps {
   onReferenceInNote?: (output: AgentAnalystOutputDTO) => void;
@@ -490,27 +490,8 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
         </div>
       </div>
 
-      {/* Fallback Warning Banner if credits depleted */}
-      {committeeData?.fallback_warning && (
-        <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-xl flex items-start gap-3 shadow-xs">
-          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-          <div className="flex-1 text-xs text-amber-900 leading-relaxed">
-            <span className="font-bold">AI Provider Service Notice: </span>
-            {committeeData.fallback_warning}{' '}
-            <a
-              href="https://ai.studio/projects"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-0.5 font-bold text-amber-950 underline hover:text-amber-800 ml-1"
-            >
-              Manage Billing & Credits <ExternalLink className="w-3 h-3" />
-            </a>
-            <div className="text-[11px] text-amber-800 mt-1">
-              Deterministic fallback analytics applied with standard quantitative technical rules.
-            </div>
-          </div>
-        </div>
-      )}
+      {/* AI Provider Fallback Notice */}
+      <ProviderFallbackBanner warning={committeeData?.fallback_warning} rounded="xl" />
 
       {/* Adaptive Grid Layout:
           When isSingleColumn === true:
