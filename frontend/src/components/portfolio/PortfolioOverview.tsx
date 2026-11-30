@@ -962,7 +962,11 @@ export const PortfolioOverview: React.FC = () => {
                           if (!dayCaps || dayCaps.length === 0) return null;
                           const cx = chart1Stats.toX(idx);
                           const cy = chart1Stats.toY(mode === 'amount' ? pt.capital : pt.capitalPct);
-                          const isWithdrawal = dayCaps.every((c) => c.transtype === 'W');
+                          const isWithdrawal = dayCaps.every((c) => {
+                            const rawType = String(c.transtype || '').toUpperCase();
+                            const amt = Number(c.amount) || 0;
+                            return rawType === 'W' || (rawType !== 'D' && amt < 0);
+                          });
                           const fill = isWithdrawal ? '#D97706' : '#2563EB';
                           const diamond = `${cx},${cy - 5.5} ${cx + 5},${cy} ${cx},${cy + 5.5} ${cx - 5},${cy}`;
                           return (
@@ -1114,16 +1118,21 @@ export const PortfolioOverview: React.FC = () => {
                         <div className="text-[10px] uppercase text-blue-300 font-sans font-semibold">
                           Capital Adjustments
                         </div>
-                        {capitalByDate.get(chart1Series[hoverIdx].date)!.map((cp, cIdx) => (
+                        {capitalByDate.get(chart1Series[hoverIdx].date)!.map((cp, cIdx) => {
+                          const rawType = String(cp.transtype || '').toUpperCase();
+                          const amt = Number(cp.amount) || 0;
+                          const isDeposit = rawType === 'D' ? true : rawType === 'W' ? false : amt >= 0;
+                          return (
                           <div key={cIdx} className="text-[11px] flex justify-between gap-4">
-                            <span className={cp.transtype === 'W' ? 'text-amber-400' : 'text-blue-400'}>
-                              ◆ {cp.transtype === 'W' ? 'WITHDRAW' : 'DEPOSIT'}
+                            <span className={isDeposit ? 'text-blue-400' : 'text-amber-400'}>
+                              ◆ {isDeposit ? 'DEPOSIT' : 'WITHDRAW'}
                             </span>
                             <span>
                               {cp.currency} {Math.abs(cp.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </span>
                           </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </div>
