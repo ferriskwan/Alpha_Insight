@@ -113,3 +113,109 @@
   - [x] Add RRG lifecycle breadcrumb with live quadrant counts.
   - [x] Author comprehensive unit tests in 	ests/frontend/epic_1_1_1.test.tsx.
   - [x] Run full CI-parity checks.
+
+- [x] **Task 8: Capital Flow Type & Signed Amount Resolution for FX Transactions**
+  - Remarks:
+    - **Defect Resolution**:
+      - In \TransactionsView.tsx\, \isDeposit\ was hardcoded as \String(c.transtype).toUpperCase() === 'D'\.
+      - FX transactions with \	ranstype === 'F'\ and positive inflow amount (e.g. \+,391.02 USD\ converted from \-,000.00 SGD\) were incorrectly evaluated as \isDeposit = false\, rendering as red \WITHDRAWAL\ with forced negative sign \-,391.02\.
+      - Corrected flow type and sign logic:
+        awType === 'D' ? true : rawType === 'W' ? false : amt >= 0\.
+        Positive amounts (\>= 0\) render as \DEPOSIT\ with \+$\ prefix, negative amounts (\< 0\) render as \WITHDRAWAL\ with \-$\ prefix.
+      - Updated \handleOpenEditCapitalModal\ and \handleDeleteCapital\ to determine flow type using signed amount fallback for non-standard transtypes.
+      - Updated \PortfolioOverview.tsx\ capital annotations on Chart 1 to reflect signed inflow/outflow for FX records.
+    - **Verification**:
+      - Added automated unit test in \	ests/frontend/transactions_capital_cost_crud.test.tsx\ verifying that positive FX transactions render as \DEPOSIT\ (\+,391.02\) and negative FX transactions render as \WITHDRAWAL\ (\-,000.00\).
+      - All 7 tests in \	ransactions_capital_cost_crud.test.tsx\ pass with exit code 0.
+      - TypeScript compilation (\	sc --noEmit\): 0 errors.
+  - [x] Correct \isDeposit\ and signed amount rendering in \TransactionsView.tsx\.
+  - [x] Harmonize capital annotations in \PortfolioOverview.tsx\.
+  - [x] Add targeted unit test in \	ests/frontend/transactions_capital_cost_crud.test.tsx\.
+  - [x] Run Fast Targeted Gate verification.
+
+- [x] **Task 9: Capital Transactions Grouping & Aggregation & Ascending Hierarchy Sort**
+  - Remarks:
+    - **Ascending Group Ordering**:
+      - Implemented strict ascending sorting across groups following the exact active grouping order (`capGroupByKeys`).
+      - Sequentially compares `a.groupValues[field]` and `b.groupValues[field]` using `localeCompare(..., { numeric: true, sensitivity: 'base' })`.
+      - Child records inside each group are also sorted chronologically by date ascending.
+      - Tested and confirmed: When grouped by `Broker -> Account Type -> Currency`, `Kim Eng` groups appear first in alphabetical order before `Saxo`, and within each broker, account types and currencies are ordered ascending.
+  - Remarks:
+    - **Capability Implemented**:
+      - Added dynamic multi-column grouping and aggregation to `[Transactions] -> "Capital"` in `TransactionsView.tsx`.
+      - **Default Mode**: List mode (`capViewMode = 'list'`). User selection persists in `localStorage` under `alpha_insight_capital_view_mode`.
+      - **Candidate Grouping Dimensions**: `broker`, `accounttype`, `currency`, `date`.
+      - **Default Grouping Hierarchy**: `[ Broker ] -> [ Account Type ] -> [ Currency ]`.
+      - **Grouping Toolbar**: Added interactive chips container with drag-to-reorder, left/right nudging (`←` / `→`), `x` removal, `Available:` chip pool (`[ + Date ]`), `Reset` button, and `Collapse All` / `Expand All` toggle.
+      - **Financial Aggregation Subtotals & Positioning Refinement**:
+        - Positioned aggregation metric chips directly adjacent to the group description ([Group Label] (Count) | [Currency] [Deposits] [Withdrawals] [Net]) using Trades-style pill cards (g-white border shadow-2xs), removing the distant right-hand placement.
+        - Calculated compound groups with per-currency financial metrics:
+          - Deposits: $\sum \text{Amount} > 0$ (`+S$XX,XXX.XX` / `+$XX,XXX.XX` in emerald badge/font)
+          - Withdrawals: $\sum |\text{Amount}| < 0$ (`-S$XX,XXX.XX` / `-$XX,XXX.XX` in red badge/font)
+          - Net Amount: signed net capital in bold font with color indication
+        - Group headers feature collapsible chevrons (`ChevronDown` / `ChevronRight`), compound titles, record counts, and currency badges.
+      - **Preserved Flat Mode**: When in `list` mode or with 0 active grouping chips, renders clean flat table.
+    - **Verification**:
+      - Authored 4 unit tests in `tests/frontend/transactions_capital_cost_crud.test.tsx` validating default list mode, grouped mode toolbar and subtotals, collapse/expand toggle, and adding/resetting grouping chips.
+      - All 11 tests in `tests/frontend/transactions_capital_cost_crud.test.tsx` passed.
+      - All 47 tests across 5 frontend test suites (`transactions_capital_cost_crud.test.tsx`, `epic_1_1_1.test.tsx`, `transactions_dual_ledger.test.tsx`, `portfolio_overview.test.tsx`, `design_system_audit.test.tsx`) passed with exit code 0.
+      - TypeScript check (`tsc --noEmit`): 0 errors.
+      - Ruff check (`uv run ruff check .`): All checks passed.
+  - [x] Define types and state for Capital grouping in `TransactionsView.tsx`.
+  - [x] Implement data aggregation and currency subtotals computation.
+  - [x] Build Capital grouping toolbar (Grouped/List toggle, active chips, available pool, Reset, Collapse All).
+  - [x] Render grouped table with collapsible headers and child rows.
+  - [x] Author unit tests in `tests/frontend/transactions_capital_cost_crud.test.tsx`.
+  - [x] Run Fast Targeted Gate verification.
+
+- [x] **Task 10: Costs Transactions Grouping & Aggregation & Ascending Hierarchy Sort**
+  - Remarks:
+    - **Capability Implemented**:
+      - Added dynamic multi-column grouping and aggregation to `[Transactions] -> "Costs"` in `TransactionsView.tsx`.
+      - **Default Mode**: List mode (`costViewMode = 'list'`). User selection persists in `localStorage` under `alpha_insight_cost_view_mode`.
+      - **Candidate Grouping Dimensions**: `cost_type` (Cost Type), `currency` (Currency), `date` (Date).
+      - **Default Grouping Hierarchy**: `[ Cost Type ] -> [ Currency ]` with `[ + Date ]` in the `Available:` pool.
+      - **Grouping Toolbar**: Added interactive chips container with drag-to-reorder, left/right nudges (`←` / `→`), `x` removal, `Available:` chip pool (`[ + Date ]`), `Reset` button, and `Collapse All` / `Expand All` toggle.
+      - **Ascending Group Ordering**:
+        - Groups are sorted strictly in ascending order following the active grouping sequence (e.g. `BORROW FEE • SGD` before `BORROW FEE • USD` before `COMMISSION • SGD`).
+        - Child records inside each group are sorted chronologically by date ascending.
+      - **Financial Aggregation Subtotals & Positioning Refinement**:
+        - Positioned aggregation metric chips directly adjacent to the group description ([Group Label] (Count) | [Currency] [Total]) using Trades-style pill cards (g-white border shadow-2xs), eliminating the scanning gap.
+        - Computed group-level financial aggregates segmented per currency:
+          - Total Cost: $\sum \text{Amount}$ (`-S$XX.XX` / `-$XX.XX` in bold red monospace)
+          - Item count: `(X costs)`
+        - Group headers feature collapsible chevrons (`ChevronDown` / `ChevronRight`), compound titles, cost counts, and currency badges.
+      - **Preserved Flat Mode**: When in `list` mode or with 0 active grouping chips, renders clean flat table.
+    - **Verification**:
+      - Authored 4 unit tests in `tests/frontend/transactions_capital_cost_crud.test.tsx` validating default list mode, grouped mode toolbar and subtotals in ascending order, collapse/expand toggle, and adding/resetting grouping chips.
+      - All 15 tests in `tests/frontend/transactions_capital_cost_crud.test.tsx` passed cleanly.
+      - All 51 tests across 5 frontend test suites (`transactions_capital_cost_crud.test.tsx`, `epic_1_1_1.test.tsx`, `transactions_dual_ledger.test.tsx`, `portfolio_overview.test.tsx`, `design_system_audit.test.tsx`) passed with exit code 0.
+      - TypeScript check (`tsc --noEmit`): 0 errors.
+      - Ruff check (`uv run ruff check .`): All checks passed.
+  - [x] Define types and state for Costs grouping in `TransactionsView.tsx`.
+  - [x] Implement data aggregation, currency subtotals, and ascending group sorting.
+  - [x] Build Costs grouping toolbar (Grouped/List toggle, active chips, available pool, Reset, Collapse All).
+  - [x] Render grouped table with collapsible headers and child rows.
+  - [x] Author unit tests in `tests/frontend/transactions_capital_cost_crud.test.tsx`.
+  - [x] Run Fast Targeted Gate verification.
+
+- [x] **Task 11: Dynamic Cost Type Combobox (Free Text Entry & Distinct Extraction)**
+  - Remarks:
+    - **Capability Implemented**:
+      - Converted rigid `<select>` dropdowns in both the New Cost modal and Edit Cost modal into a dynamic native combobox (`<input list="cost-types-datalist">`).
+      - Populates `<datalist id="cost-types-datalist">` with memoized distinct values extracted from `costs.map(c => c.cost_type)` deduplicated with standard baseline options (`Commission`, `Borrow Fee`, `Platform Fee`, `Margin Cost`, `SEC Fee`, `FINRA TAF`, `Stamp Duty`, `Exchange Fee`, `Other`).
+      - Allows free-text entry of any new or custom cost type (e.g. `Margin Cost`), preserving exact user casing.
+      - Automatically integrates with Grouped mode: new custom cost types partition into dedicated group rows, calculate currency subtotals, and sort in ascending order.
+    - **Verification**:
+      - Authored 2 new unit tests in `tests/frontend/transactions_capital_cost_crud.test.tsx` verifying:
+        1. New Cost ticket renders combobox with datalist containing `Margin Cost` and existing types, and submits with exact casing.
+        2. Edit Cost modal renders combobox with datalist and updates cost type with exact casing.
+      - All 17 tests in `tests/frontend/transactions_capital_cost_crud.test.tsx` passed.
+      - All 38 tests across 3 frontend test suites (`transactions_capital_cost_crud.test.tsx`, `epic_1_1_1.test.tsx`, `transactions_dual_ledger.test.tsx`) passed with exit code 0.
+      - TypeScript check (`tsc --noEmit`): 0 errors.
+      - Ruff check (`uv run ruff check .`): All checks passed.
+  - [x] Implement `distinctCostTypes` memoized array in `TransactionsView.tsx` merging loaded records and baseline options.
+  - [x] Replace static `<select>` in New Cost modal with `<input list="cost-types-datalist">` combobox.
+  - [x] Replace static `<select>` in Edit Cost modal with `<input list="cost-types-datalist">` combobox.
+  - [x] Author comprehensive unit tests in `tests/frontend/transactions_capital_cost_crud.test.tsx`.
+  - [x] Execute Fast Targeted Gate (`vitest`, `tsc`, `ruff`).

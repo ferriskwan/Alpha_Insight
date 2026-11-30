@@ -59,6 +59,53 @@ Epic 1.1.1 addresses tool enhancements and UI refinements across three core area
 
 ---
 
+### Area E: [Transactions -> Costs] Grouping & Aggregation *(New Scope)*
+- **Files**:
+  - `frontend/src/components/portfolio/TransactionsView.tsx`
+  - `tests/frontend/transactions_capital_cost_crud.test.tsx`
+- **Specification**:
+  1. **Default View Mode**:
+     - `costViewMode` defaults to `'list'` (flat table mode).
+     - Persists user selection in `localStorage` under `alpha_insight_cost_view_mode`.
+  2. **Grouping Dimensions**:
+     - Candidate fields: `cost_type` (Cost Type), `currency` (Currency), `date` (Date).
+     - Initial active group-by chips when switching to `'grouped'` mode: `[ Cost Type ] -> [ Currency ]` (with `[ + Date ]` in `Available:`).
+     - Drag-to-reorder, left/right nudging, remove (`x`), and add (`+`) dynamic chip controls matching Trades and Capital.
+     - `Reset` restores default grouping hierarchy.
+  3. **Ascending Hierarchy Sorting**:
+     - Groups are sorted in ascending alphabetical/chronological order strictly following the active grouping sequence.
+     - Child cost records within each group are sorted chronologically by date.
+  4. **Multi-Currency Header Subtotals**:
+     - Group headers display record count (e.g. `7 costs`) and sum of amounts per currency (e.g. `Total: -$849.00 SGD`).
+     - Rendered in bold monospace with red tokens reflecting cash deductions.
+  5. **Collapsible Hierarchy**:
+     - Individual groups expand/collapse via header chevron (`ChevronDown` / `ChevronRight`).
+     - Global `Collapse All` / `Expand All` toggle button.
+     - Collapsed state tracking per group key.
+
+---
+
+---
+
+### Area F: [Transactions -> Costs] Dynamic Cost Type Combobox (Free Text Entry & Distinct Extraction) *(New Enhancement)*
+- **Files**:
+  - `frontend/src/components/portfolio/TransactionsView.tsx`
+  - `tests/frontend/transactions_capital_cost_crud.test.tsx`
+- **Specification**:
+  1. **Dynamic Distinct Cost Types Derivation**:
+     - Compute a memoized distinct list of cost types from loaded records (`costs.map(c => c.cost_type)`).
+     - Merge with standard baseline options (`Commission`, `Borrow Fee`, `Platform Fee`, `Margin Cost`, `SEC Fee`, `FINRA TAF`, `Stamp Duty`, `Exchange Fee`, `Other`).
+     - Deduplicate case-insensitively and sort alphabetically.
+  2. **Native Combobox Interaction (Input with Datalist)**:
+     - Replace rigid `<select>` dropdowns in both the **New Cost Modal** and **Edit Cost Modal** with an `<input list="cost-types-datalist" ... />` backed by a `<datalist id="cost-types-datalist">`.
+     - Clicking or focusing the input allows selecting any existing distinct cost type.
+     - Typing into the input filters options or allows freely entering any new custom cost type (e.g. `Margin Cost`).
+  3. **Preserve User Casing**:
+     - Value is saved with the exact casing keyed in by the user.
+     - Enforce `required` validation and maximum length of 32 characters (`VARCHAR(32)`).
+  4. **Dynamic Grouping Integration**:
+     - In Grouped mode, newly keyed cost types automatically form distinct group rows, calculate currency subtotals, and sort in ascending order.
+
 ## 3. Success Criteria
 
 1. **Split View Behavior**:
@@ -69,6 +116,24 @@ Epic 1.1.1 addresses tool enhancements and UI refinements across three core area
    - When the app is in Single Pane mode (`100%`) on standard/large displays ($\ge 1100$px), `IndustrySectorView` renders in its spacious **2-column layout** (Heatmap & Charts on left; Committee & News on right).
 3. **Manual Override**:
    - User can manually switch between `Auto`, `1 Col`, and `2 Col` via toolbar toggles.
-4. **Deterministic Gate**:
-   - All tests in `tests/frontend/epic_1_1_1.test.tsx`, `tests/frontend/epic_1_1.test.tsx`, `tests/frontend/portfolio_overview.test.tsx`, and `tests/frontend/transactions_dual_ledger.test.tsx` pass with exit code `0`.
+4. **Capital Grouping & Aggregation**:
+   - `[Transactions] -> "Capital"` defaults to `List` mode on initial load.
+   - Switching to `Grouped` mode renders toolbar with active chips `[ Broker ]`, `[ Account Type ]`, `[ Currency ]` and available chip `[ + Date ]`.
+   - Group headers display record count, deposits sum, withdrawals sum, and net amount sum cleanly segmented per currency.
+   - Individual group rows can be collapsed/expanded, and `Collapse All` / `Expand All` operates across all groups.
+   - Adding `Date` to grouping partitions records by date within broker/account/currency.
+5. **Costs Grouping & Aggregation**:
+   - `[Transactions] -> "Costs"` defaults to `List` mode on initial load.
+   - Switching to `Grouped` mode renders toolbar with active chips (`Cost Type`, `Currency`) and available chip (`+ Date`).
+   - Groups are sorted in ascending order following the active grouping sequence.
+   - Group headers display cost count and total amount sum cleanly segmented per currency.
+   - Collapsing, expanding, and chip reordering function identically to Trades and Capital.
+7. **Dynamic Cost Type Combobox**:
+   - The Cost Type input in both New Cost and Edit Cost modals accepts free-text entry while offering an autocomplete datalist of all distinct cost types in `trans_cost`.
+   - Users can key in a new cost type (e.g. `Margin Cost`), submit the form, and have the record persisted with exact casing.
+   - Newly created cost types are dynamically reflected in the combobox datalist for subsequent cost creations/edits.
+   - Newly added cost types group and aggregate correctly in the grouped costs table.
+
+6. **Deterministic Gate**:
+   - All tests in `tests/frontend/epic_1_1_1.test.tsx`, `tests/frontend/epic_1_1.test.tsx`, `tests/frontend/portfolio_overview.test.tsx`, `tests/frontend/transactions_capital_cost_crud.test.tsx`, and `tests/frontend/transactions_dual_ledger.test.tsx` pass with exit code `0`.
    - `tsc --noEmit` and `uv run ruff check .` pass with exit code `0`.

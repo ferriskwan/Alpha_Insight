@@ -48,6 +48,57 @@ export const GROUP_FIELD_LABELS: Record<GroupByField, string> = {
 
 export const ALL_GROUP_FIELDS: GroupByField[] = ['tradedate', 'symbol', 'side', 'account'];
 
+export type CapitalGroupByField = 'broker' | 'accounttype' | 'currency' | 'date';
+export const ALL_CAPITAL_GROUP_FIELDS: CapitalGroupByField[] = ['broker', 'accounttype', 'currency', 'date'];
+export const CAPITAL_FIELD_LABELS: Record<CapitalGroupByField, string> = {
+  broker: 'Broker',
+  accounttype: 'Account Type',
+  currency: 'Currency',
+  date: 'Date',
+};
+
+export interface CapitalCurrencySubtotal {
+  currency: string;
+  deposits: number;
+  withdrawals: number;
+  netAmount: number;
+  count: number;
+}
+
+export interface CapitalGroup {
+  key: string;
+  label: string;
+  groupValues: Record<CapitalGroupByField, string>;
+  records: CapitalRecord[];
+  count: number;
+  currencySubtotals: Record<string, CapitalCurrencySubtotal>;
+}
+
+export type CostGroupByField = 'cost_type' | 'currency' | 'date';
+export const ALL_COST_GROUP_FIELDS: CostGroupByField[] = ['cost_type', 'currency', 'date'];
+export const COST_FIELD_LABELS: Record<CostGroupByField, string> = {
+  cost_type: 'Cost Type',
+  currency: 'Currency',
+  date: 'Date',
+};
+
+export interface CostCurrencySubtotal {
+  currency: string;
+  totalAmount: number;
+  count: number;
+}
+
+export interface CostGroup {
+  key: string;
+  label: string;
+  groupValues: Record<CostGroupByField, string>;
+  records: TransCostItem[];
+  count: number;
+  currencySubtotals: Record<string, CostCurrencySubtotal>;
+}
+
+
+
 export interface TradeGroup {
   key: string;
   label: string;
@@ -102,6 +153,71 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
     }
   }, [viewMode]);
 
+  // Capital grouping state: defaults to 'list' mode per requirements
+  const [capViewMode, setCapViewMode] = useState<ViewMode>(() => {
+    try {
+      return (localStorage.getItem('alpha_insight_capital_view_mode') as ViewMode) || 'list';
+    } catch {
+      return 'list';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('alpha_insight_capital_view_mode', capViewMode);
+    } catch {
+      // ignore
+    }
+  }, [capViewMode]);
+
+  const [capGroupByKeys, setCapGroupByKeys] = useState<CapitalGroupByField[]>([
+    'broker',
+    'accounttype',
+    'currency',
+  ]);
+  const [capCollapsedGroups, setCapCollapsedGroups] = useState<Record<string, boolean>>({});
+
+  // Capital drag-and-drop state
+  const capDragSourceRef = React.useRef<CapitalGroupByField | null>(null);
+  const [capDraggedKey, setCapDraggedKey] = useState<CapitalGroupByField | null>(null);
+  const [capDropIndicator, setCapDropIndicator] = useState<{
+    key: CapitalGroupByField;
+    position: 'before' | 'after';
+  } | null>(null);
+
+  // Cost grouping state: defaults to 'list' mode per requirements
+  const [costViewMode, setCostViewMode] = useState<ViewMode>(() => {
+    try {
+      return (localStorage.getItem('alpha_insight_cost_view_mode') as ViewMode) || 'list';
+    } catch {
+      return 'list';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('alpha_insight_cost_view_mode', costViewMode);
+    } catch {
+      // ignore
+    }
+  }, [costViewMode]);
+
+  const [costGroupByKeys, setCostGroupByKeys] = useState<CostGroupByField[]>([
+    'cost_type',
+    'currency',
+  ]);
+  const [costCollapsedGroups, setCostCollapsedGroups] = useState<Record<string, boolean>>({});
+
+  // Cost drag-and-drop state
+  const costDragSourceRef = React.useRef<CostGroupByField | null>(null);
+  const [costDraggedKey, setCostDraggedKey] = useState<CostGroupByField | null>(null);
+  const [costDropIndicator, setCostDropIndicator] = useState<{
+    key: CostGroupByField;
+    position: 'before' | 'after';
+  } | null>(null);
+
+
+
   // Column sorting state
   const [sortColumn, setSortColumn] = useState<SortColumn | null>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection | null>(null);
@@ -128,7 +244,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
 
   // Edit Cost form state
   const [editingCost, setEditingCost] = useState<TransCostItem | null>(null);
-  const [editCostType, setEditCostType] = useState<string>('commission');
+  const [editCostType, setEditCostType] = useState<string>('Commission');
   const [editCostAmount, setEditCostAmount] = useState<number>(0);
   const [editCostCurrency, setEditCostCurrency] = useState<string>('SGD');
   const [editCostDate, setEditCostDate] = useState<string>('');
@@ -164,7 +280,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
   const [capRemarks, setCapRemarks] = useState<string>('Capital injection');
 
   // Trans Cost form state
-  const [costType, setCostType] = useState<string>('commission');
+  const [costType, setCostType] = useState<string>('Commission');
   const [costAmount, setCostAmount] = useState<number>(2.50);
   const [costCurrency, setCostCurrency] = useState<string>('USD');
   const [costDate, setCostDate] = useState<string>(new Date().toISOString().split('T')[0]);
@@ -329,7 +445,10 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
 
   const handleOpenEditCapitalModal = (c: CapitalRecord) => {
     setEditingCapital(c);
-    setEditCapTransType((String(c.transtype).toUpperCase() === 'W' ? 'W' : 'D') as 'D' | 'W');
+    const rawType = String(c.transtype || '').toUpperCase();
+    const amt = Number(c.amount) || 0;
+    const isDeposit = rawType === 'D' ? true : rawType === 'W' ? false : amt >= 0;
+    setEditCapTransType(isDeposit ? 'D' : 'W');
     setEditCapBroker(c.broker || 'Saxo');
     setEditCapAccountType(
       c.accounttype === 'M' || c.accounttype === 'Margin'
@@ -377,8 +496,11 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
 
   const handleDeleteCapital = async (c: CapitalRecord) => {
     if (!c.id) return;
-    const typeStr = String(c.transtype).toUpperCase() === 'D' ? 'DEPOSIT' : 'WITHDRAWAL';
-    if (!confirm(`Are you sure you want to delete this capital entry: ${typeStr} $${Math.abs(c.amount || 0).toLocaleString()} (${c.broker})?`)) {
+    const rawType = String(c.transtype || '').toUpperCase();
+    const amt = Number(c.amount) || 0;
+    const isDeposit = rawType === 'D' ? true : rawType === 'W' ? false : amt >= 0;
+    const typeStr = isDeposit ? 'DEPOSIT' : 'WITHDRAWAL';
+    if (!confirm(`Are you sure you want to delete this capital entry: ${typeStr} $${Math.abs(amt).toLocaleString()} (${c.broker})?`)) {
       return;
     }
     try {
@@ -409,7 +531,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
     }
     try {
       await apiClient.updateTransCost(editingCost.id, {
-        cost_type: editCostType,
+        cost_type: editCostType.trim(),
         amount: editCostAmount,
         currency: editCostCurrency,
         date: editCostDate,
@@ -499,7 +621,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
     e.preventDefault();
     try {
       await apiClient.createTransCost({
-        cost_type: costType,
+        cost_type: costType.trim(),
         amount: costAmount,
         currency: costCurrency.trim().toUpperCase(),
         date: costDate,
@@ -631,6 +753,577 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
   };
 
   const availableKeys = ALL_GROUP_FIELDS.filter((k) => !groupByKeys.includes(k));
+
+  // Capital grouping handlers & computation
+  const handleCapDragStart = (key: CapitalGroupByField, e: React.DragEvent) => {
+    capDragSourceRef.current = key;
+    setCapDraggedKey(key);
+    e.dataTransfer.setData('text/plain', key);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleCapChipDragOver = (targetKey: CapitalGroupByField, e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = e.currentTarget.getBoundingClientRect();
+    const isBefore = e.clientX < rect.left + rect.width / 2;
+    setCapDropIndicator({ key: targetKey, position: isBefore ? 'before' : 'after' });
+  };
+
+  const handleCapChipDrop = (targetKey: CapitalGroupByField, e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const sourceKey = capDragSourceRef.current || (e.dataTransfer.getData('text/plain') as CapitalGroupByField);
+    if (!sourceKey || !ALL_CAPITAL_GROUP_FIELDS.includes(sourceKey)) {
+      setCapDraggedKey(null);
+      setCapDropIndicator(null);
+      capDragSourceRef.current = null;
+      return;
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const insertBefore = e.clientX < rect.left + rect.width / 2;
+
+    const current = capGroupByKeys.filter((k) => k !== sourceKey);
+    const targetIdx = current.indexOf(targetKey);
+    if (targetIdx === -1) {
+      current.push(sourceKey);
+    } else {
+      current.splice(insertBefore ? targetIdx : targetIdx + 1, 0, sourceKey);
+    }
+
+    setCapGroupByKeys(current);
+    setCapCollapsedGroups({});
+    setCapDraggedKey(null);
+    setCapDropIndicator(null);
+    capDragSourceRef.current = null;
+  };
+
+  const handleCapContainerDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+  };
+
+  const handleCapContainerDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const sourceKey = capDragSourceRef.current || (e.dataTransfer.getData('text/plain') as CapitalGroupByField);
+    if (!sourceKey || !ALL_CAPITAL_GROUP_FIELDS.includes(sourceKey)) {
+      setCapDraggedKey(null);
+      setCapDropIndicator(null);
+      capDragSourceRef.current = null;
+      return;
+    }
+
+    const current = capGroupByKeys.filter((k) => k !== sourceKey);
+    current.push(sourceKey);
+    setCapGroupByKeys(current);
+    setCapCollapsedGroups({});
+    setCapDraggedKey(null);
+    setCapDropIndicator(null);
+    capDragSourceRef.current = null;
+  };
+
+  const handleCapDragEnd = () => {
+    setCapDraggedKey(null);
+    setCapDropIndicator(null);
+    capDragSourceRef.current = null;
+  };
+
+  const moveCapKey = (fromIdx: number, toIdx: number) => {
+    if (toIdx < 0 || toIdx >= capGroupByKeys.length) return;
+    const next = [...capGroupByKeys];
+    const [item] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, item);
+    setCapGroupByKeys(next);
+    setCapCollapsedGroups({});
+  };
+
+  const removeCapGroupKey = (key: CapitalGroupByField) => {
+    setCapGroupByKeys((prev) => prev.filter((k) => k !== key));
+    setCapCollapsedGroups({});
+  };
+
+  const addCapGroupKey = (key: CapitalGroupByField) => {
+    if (!capGroupByKeys.includes(key)) {
+      setCapGroupByKeys((prev) => [...prev, key]);
+      setCapCollapsedGroups({});
+    }
+  };
+
+  const resetCapToDefault = () => {
+    setCapGroupByKeys(['broker', 'accounttype', 'currency']);
+    setCapCollapsedGroups({});
+  };
+
+  const availableCapKeys = ALL_CAPITAL_GROUP_FIELDS.filter((k) => !capGroupByKeys.includes(k));
+
+  const capitalGroups = useMemo<CapitalGroup[]>(() => {
+    if (capGroupByKeys.length === 0) return [];
+
+    const map = new Map<string, { label: string; records: CapitalRecord[] }>();
+
+    for (const c of capital) {
+      const parts: string[] = [];
+      for (const key of capGroupByKeys) {
+        if (key === 'broker') {
+          parts.push(c.broker || 'Unknown');
+        } else if (key === 'accounttype') {
+          parts.push(c.accounttype || 'Unknown');
+        } else if (key === 'currency') {
+          parts.push((c.currency || 'USD').toUpperCase());
+        } else if (key === 'date') {
+          parts.push(formatTradeDate(c.date));
+        }
+      }
+      const groupKey = parts.join(' • ');
+
+      let entry = map.get(groupKey);
+      if (!entry) {
+        entry = { label: groupKey, records: [] };
+        map.set(groupKey, entry);
+      }
+      entry.records.push(c);
+    }
+
+    const groups: CapitalGroup[] = [];
+
+    map.forEach((entry, key) => {
+      const currencySubtotals: Record<string, CapitalCurrencySubtotal> = {};
+
+      for (const c of entry.records) {
+        const rawType = String(c.transtype || '').toUpperCase();
+        const amt = Number(c.amount) || 0;
+        const isDeposit = rawType === 'D' ? true : rawType === 'W' ? false : amt >= 0;
+        const ccy = (c.currency || 'USD').toUpperCase();
+
+        if (!currencySubtotals[ccy]) {
+          currencySubtotals[ccy] = {
+            currency: ccy,
+            deposits: 0,
+            withdrawals: 0,
+            netAmount: 0,
+            count: 0,
+          };
+        }
+
+        const sub = currencySubtotals[ccy];
+        sub.count += 1;
+        if (isDeposit) {
+          sub.deposits += Math.abs(amt);
+          sub.netAmount += Math.abs(amt);
+        } else {
+          sub.withdrawals += Math.abs(amt);
+          sub.netAmount -= Math.abs(amt);
+        }
+      }
+
+      const sample = entry.records[0];
+      const groupValues: Record<CapitalGroupByField, string> = {
+        broker: sample?.broker || '',
+        accounttype: sample?.accounttype || '',
+        currency: (sample?.currency || 'USD').toUpperCase(),
+        date: sample?.date || '',
+      };
+
+      groups.push({
+        key,
+        label: entry.label,
+        groupValues,
+        records: entry.records,
+        count: entry.records.length,
+        currencySubtotals,
+      });
+    });
+
+    // Sort groups in ascending order strictly following the active capGroupByKeys hierarchy
+    groups.sort((a, b) => {
+      for (const field of capGroupByKeys) {
+        const valA = a.groupValues[field] || '';
+        const valB = b.groupValues[field] || '';
+        const cmp = valA.localeCompare(valB, undefined, { numeric: true, sensitivity: 'base' });
+        if (cmp !== 0) {
+          return cmp;
+        }
+      }
+      return 0;
+    });
+
+    // Also sort child records within each group chronologically by date
+    groups.forEach((g) => {
+      g.records.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    });
+
+    return groups;
+  }, [capital, capGroupByKeys]);
+
+  const areAllCapCollapsed = useMemo(() => {
+    if (capitalGroups.length === 0) return false;
+    return capitalGroups.every((g) => !!capCollapsedGroups[g.key]);
+  }, [capitalGroups, capCollapsedGroups]);
+
+  const toggleAllCapGroups = () => {
+    if (areAllCapCollapsed) {
+      setCapCollapsedGroups({});
+    } else {
+      const next: Record<string, boolean> = {};
+      capitalGroups.forEach((g) => {
+        next[g.key] = true;
+      });
+      setCapCollapsedGroups(next);
+    }
+  };
+
+  const toggleCapGroup = (groupKey: string) => {
+    setCapCollapsedGroups((prev) => ({
+      ...prev,
+      [groupKey]: !prev[groupKey],
+    }));
+  };
+
+  const renderCapitalRow = (c: CapitalRecord, i: number, isGroupDetail = false) => {
+    const rawType = String(c.transtype || '').toUpperCase();
+    const amt = Number(c.amount) || 0;
+    const isDeposit = rawType === 'D' ? true : rawType === 'W' ? false : amt >= 0;
+    return (
+      <tr key={c.id || i} className="hover:bg-slate-50 transition-colors">
+        <td className={`py-2.5 px-3 text-slate-600 ${isGroupDetail ? 'pl-7' : ''}`}>{formatTradeDate(c.date)}</td>
+        <td className="py-2.5 px-3 font-semibold text-slate-900">{c.broker}</td>
+        <td className="py-2.5 px-3">
+          <span
+            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+              isDeposit ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'
+            }`}
+          >
+            {isDeposit ? 'DEPOSIT' : 'WITHDRAWAL'}
+          </span>
+        </td>
+        <td className="py-2.5 px-3 text-slate-600 font-sans">{c.accounttype}</td>
+        <td className="py-2.5 px-3 text-right font-bold text-slate-900">
+          {isDeposit ? '+' : '-'}${Math.abs(amt).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+        </td>
+        <td className="py-2.5 px-3 font-bold text-slate-600">{c.currency}</td>
+        <td className="py-2.5 px-3 text-slate-500 font-sans">{c.remarks || '—'}</td>
+        <td className="py-2.5 px-2 text-center whitespace-nowrap">
+          <div className="flex items-center justify-center gap-1">
+            <button
+              type="button"
+              onClick={() => handleOpenEditCapitalModal(c)}
+              className="p-1 rounded text-slate-400 hover:text-blue-700 hover:bg-blue-50 transition-colors cursor-pointer"
+              title={`Edit capital entry ${c.broker} $${c.amount}`}
+              aria-label={`Edit capital entry ${c.broker}`}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDeleteCapital(c)}
+              className="p-1 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
+              title={`Delete capital entry ${c.broker} $${c.amount}`}
+              aria-label={`Delete capital entry ${c.broker}`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
+  // Costs grouping handlers & computation
+  const handleCostDragStart = (key: CostGroupByField, e: React.DragEvent) => {
+    costDragSourceRef.current = key;
+    setCostDraggedKey(key);
+    e.dataTransfer.setData('text/plain', key);
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
+  const handleCostChipDragOver = (targetKey: CostGroupByField, e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = e.currentTarget.getBoundingClientRect();
+    const isBefore = e.clientX < rect.left + rect.width / 2;
+    setCostDropIndicator({ key: targetKey, position: isBefore ? 'before' : 'after' });
+  };
+
+  const handleCostChipDrop = (targetKey: CostGroupByField, e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const sourceKey = costDragSourceRef.current || (e.dataTransfer.getData('text/plain') as CostGroupByField);
+    if (!sourceKey || !ALL_COST_GROUP_FIELDS.includes(sourceKey)) {
+      setCostDraggedKey(null);
+      setCostDropIndicator(null);
+      costDragSourceRef.current = null;
+      return;
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const insertBefore = e.clientX < rect.left + rect.width / 2;
+
+    const current = costGroupByKeys.filter((k) => k !== sourceKey);
+    const targetIdx = current.indexOf(targetKey);
+    if (targetIdx === -1) {
+      current.push(sourceKey);
+    } else {
+      current.splice(insertBefore ? targetIdx : targetIdx + 1, 0, sourceKey);
+    }
+
+    setCostGroupByKeys(current);
+    setCostCollapsedGroups({});
+    setCostDraggedKey(null);
+    setCostDropIndicator(null);
+    costDragSourceRef.current = null;
+  };
+
+  const handleCostContainerDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+  };
+
+  const handleCostContainerDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const sourceKey = costDragSourceRef.current || (e.dataTransfer.getData('text/plain') as CostGroupByField);
+    if (!sourceKey || !ALL_COST_GROUP_FIELDS.includes(sourceKey)) {
+      setCostDraggedKey(null);
+      setCostDropIndicator(null);
+      costDragSourceRef.current = null;
+      return;
+    }
+
+    const current = costGroupByKeys.filter((k) => k !== sourceKey);
+    current.push(sourceKey);
+    setCostGroupByKeys(current);
+    setCostCollapsedGroups({});
+    setCostDraggedKey(null);
+    setCostDropIndicator(null);
+    costDragSourceRef.current = null;
+  };
+
+  const handleCostDragEnd = () => {
+    setCostDraggedKey(null);
+    setCostDropIndicator(null);
+    costDragSourceRef.current = null;
+  };
+
+  const moveCostKey = (fromIdx: number, toIdx: number) => {
+    if (toIdx < 0 || toIdx >= costGroupByKeys.length) return;
+    const next = [...costGroupByKeys];
+    const [item] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, item);
+    setCostGroupByKeys(next);
+    setCostCollapsedGroups({});
+  };
+
+  const removeCostGroupKey = (key: CostGroupByField) => {
+    setCostGroupByKeys((prev) => prev.filter((k) => k !== key));
+    setCostCollapsedGroups({});
+  };
+
+  const addCostGroupKey = (key: CostGroupByField) => {
+    if (!costGroupByKeys.includes(key)) {
+      setCostGroupByKeys((prev) => [...prev, key]);
+      setCostCollapsedGroups({});
+    }
+  };
+
+  const resetCostToDefault = () => {
+    setCostGroupByKeys(['cost_type', 'currency']);
+    setCostCollapsedGroups({});
+  };
+
+  const availableCostKeys = ALL_COST_GROUP_FIELDS.filter((k) => !costGroupByKeys.includes(k));
+
+  // Dynamic distinct list of cost types computed from loaded records + baseline standards
+  const distinctCostTypes = useMemo<string[]>(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+
+    const addType = (val: string) => {
+      const trimmed = (val || '').trim();
+      if (!trimmed) return;
+      const lower = trimmed.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        list.push(trimmed);
+      }
+    };
+
+    // 1. Add from loaded records to reflect database values
+    for (const c of costs) {
+      if (c.cost_type) {
+        addType(c.cost_type);
+      }
+    }
+
+    // 2. Add baseline fallback options
+    const baseline = [
+      'Commission',
+      'Borrow Fee',
+      'Platform Fee',
+      'Margin Cost',
+      'SEC Fee',
+      'FINRA TAF',
+      'Stamp Duty',
+      'Exchange Fee',
+      'Other',
+    ];
+    for (const b of baseline) {
+      addType(b);
+    }
+
+    return list.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  }, [costs]);
+
+  const costGroups = useMemo<CostGroup[]>(() => {
+    if (costGroupByKeys.length === 0) return [];
+
+    const map = new Map<string, { label: string; records: TransCostItem[] }>();
+
+    for (const co of costs) {
+      const parts: string[] = [];
+      for (const key of costGroupByKeys) {
+        if (key === 'cost_type') {
+          parts.push((co.cost_type || 'Unknown').replace('_', ' ').toUpperCase());
+        } else if (key === 'currency') {
+          parts.push((co.currency || 'USD').toUpperCase());
+        } else if (key === 'date') {
+          parts.push(formatTradeDate(co.date));
+        }
+      }
+      const groupKey = parts.join(' • ');
+
+      let entry = map.get(groupKey);
+      if (!entry) {
+        entry = { label: groupKey, records: [] };
+        map.set(groupKey, entry);
+      }
+      entry.records.push(co);
+    }
+
+    const groups: CostGroup[] = [];
+
+    map.forEach((entry, key) => {
+      const currencySubtotals: Record<string, CostCurrencySubtotal> = {};
+
+      for (const co of entry.records) {
+        const amt = Number(co.amount) || 0;
+        const ccy = (co.currency || 'USD').toUpperCase();
+
+        if (!currencySubtotals[ccy]) {
+          currencySubtotals[ccy] = {
+            currency: ccy,
+            totalAmount: 0,
+            count: 0,
+          };
+        }
+
+        const sub = currencySubtotals[ccy];
+        sub.count += 1;
+        sub.totalAmount += Math.abs(amt);
+      }
+
+      const sample = entry.records[0];
+      const groupValues: Record<CostGroupByField, string> = {
+        cost_type: (sample?.cost_type || '').replace('_', ' ').toUpperCase(),
+        currency: (sample?.currency || 'USD').toUpperCase(),
+        date: sample?.date || '',
+      };
+
+      groups.push({
+        key,
+        label: entry.label,
+        groupValues,
+        records: entry.records,
+        count: entry.records.length,
+        currencySubtotals,
+      });
+    });
+
+    // Sort groups in ascending order strictly following active costGroupByKeys hierarchy
+    groups.sort((a, b) => {
+      for (const field of costGroupByKeys) {
+        const valA = a.groupValues[field] || '';
+        const valB = b.groupValues[field] || '';
+        const cmp = valA.localeCompare(valB, undefined, { numeric: true, sensitivity: 'base' });
+        if (cmp !== 0) {
+          return cmp;
+        }
+      }
+      return 0;
+    });
+
+    // Also sort child records within each group chronologically by date
+    groups.forEach((g) => {
+      g.records.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    });
+
+    return groups;
+  }, [costs, costGroupByKeys]);
+
+  const areAllCostCollapsed = useMemo(() => {
+    if (costGroups.length === 0) return false;
+    return costGroups.every((g) => !!costCollapsedGroups[g.key]);
+  }, [costGroups, costCollapsedGroups]);
+
+  const toggleAllCostGroups = () => {
+    if (areAllCostCollapsed) {
+      setCostCollapsedGroups({});
+    } else {
+      const next: Record<string, boolean> = {};
+      costGroups.forEach((g) => {
+        next[g.key] = true;
+      });
+      setCostCollapsedGroups(next);
+    }
+  };
+
+  const toggleCostGroup = (groupKey: string) => {
+    setCostCollapsedGroups((prev) => ({
+      ...prev,
+      [groupKey]: !prev[groupKey],
+    }));
+  };
+
+  const renderCostRow = (co: TransCostItem, i: number, isGroupDetail = false) => {
+    const amt = Number(co.amount) || 0;
+    return (
+      <tr key={co.id || i} className="hover:bg-slate-50 transition-colors">
+        <td className={`py-2.5 px-3 text-slate-600 ${isGroupDetail ? 'pl-7' : ''}`}>{formatTradeDate(co.date)}</td>
+        <td className="py-2.5 px-3 font-semibold text-slate-900 uppercase">{co.cost_type.replace('_', ' ')}</td>
+        <td className="py-2.5 px-3 text-slate-500">{co.trade_id ? `#${co.trade_id}` : 'Standalone'}</td>
+        <td className="py-2.5 px-3 text-right font-bold text-red-700">
+          -${Math.abs(amt).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+        </td>
+        <td className="py-2.5 px-3 font-bold text-slate-600">{co.currency}</td>
+        <td className="py-2.5 px-3 text-slate-500 font-sans">{co.remarks || '—'}</td>
+        <td className="py-2.5 px-2 text-center whitespace-nowrap">
+          <div className="flex items-center justify-center gap-1">
+            <button
+              type="button"
+              onClick={() => handleOpenEditCostModal(co)}
+              className="p-1 rounded text-slate-400 hover:text-blue-700 hover:bg-blue-50 transition-colors cursor-pointer"
+              title={`Edit cost entry ${co.cost_type}`}
+              aria-label={`Edit cost entry ${co.cost_type}`}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDeleteCost(co)}
+              className="p-1 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
+              title={`Delete cost entry ${co.cost_type}`}
+              aria-label={`Delete cost entry ${co.cost_type}`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </td>
+      </tr>
+    );
+  };
+
+
 
   // Dynamic metadata column ordering reflecting the active Group By sequence
   const activeMetadataCols = useMemo<GroupByField[]>(() => {
@@ -2053,144 +2746,615 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
 
         {/* Capital Tab Content */}
         {activeTab === 'capital' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-slate-800 border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px]">
-                  <th className="py-2.5 px-3">Date</th>
-                  <th className="py-2.5 px-3">Broker</th>
-                  <th className="py-2.5 px-3">Flow Type</th>
-                  <th className="py-2.5 px-3">Account Type</th>
-                  <th className="py-2.5 px-3 text-right">Amount</th>
-                  <th className="py-2.5 px-3">Currency</th>
-                  <th className="py-2.5 px-3">Remarks</th>
-                  <th className="py-2.5 px-2 text-center w-20 text-[10px] text-slate-500 font-bold uppercase tracking-wider">
-                    Actions
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {capital.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="py-8 text-center text-slate-400 font-sans">
-                      No capital transfers recorded.
-                    </td>
-                  </tr>
-                ) : (
-                  capital.map((c, i) => {
-                    const isDeposit = String(c.transtype).toUpperCase() === 'D';
-                    return (
-                      <tr key={c.id || i} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-2.5 px-3 text-slate-600">{formatTradeDate(c.date)}</td>
-                        <td className="py-2.5 px-3 font-semibold text-slate-900">{c.broker}</td>
-                        <td className="py-2.5 px-3">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              isDeposit ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'
-                            }`}
+          <div>
+            {/* Capital Toolbar: View Mode Switch & Grouping Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-slate-50 border-b border-slate-200">
+              <div className="flex flex-wrap items-center gap-3">
+                {/* View Mode Toggle Segmented Control */}
+                <div className="inline-flex rounded-md border border-slate-300 bg-slate-200/60 p-0.5 text-xs font-semibold shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setCapViewMode('group')}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                      capViewMode === 'group'
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+                    }`}
+                    title="Grouped Mode"
+                    aria-label="Grouped Mode"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Grouped</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCapViewMode('list')}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                      capViewMode === 'list'
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+                    }`}
+                    title="List Mode (Flat Clean View)"
+                    aria-label="List Mode"
+                  >
+                    <List className="w-3.5 h-3.5" />
+                    <span>List</span>
+                  </button>
+                </div>
+
+                {capViewMode === 'group' ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5 text-slate-700 font-semibold text-xs">
+                      <span>Group By:</span>
+                    </div>
+
+                    {/* Drop Zone / Active Grouping Chips */}
+                    <div
+                      className="flex flex-wrap items-center gap-1.5 p-1 bg-white border border-slate-300 rounded-md min-h-[32px] transition-colors"
+                      data-testid="cap-group-chips-container"
+                      onDragOver={handleCapContainerDragOver}
+                      onDrop={handleCapContainerDrop}
+                    >
+                      {capGroupByKeys.length === 0 ? (
+                        <span className="text-xs text-slate-400 italic px-2">None (Flat List)</span>
+                      ) : (
+                        capGroupByKeys.map((key, idx) => {
+                          const isDragging = capDraggedKey === key;
+                          const showBefore = capDropIndicator?.key === key && capDropIndicator.position === 'before';
+                          const showAfter = capDropIndicator?.key === key && capDropIndicator.position === 'after';
+
+                          return (
+                            <div key={key} className="flex items-center">
+                              {showBefore && (
+                                <div className="w-1 h-6 bg-blue-600 rounded-full animate-pulse mr-1 -ml-0.5" />
+                              )}
+                              <div
+                                draggable
+                                onDragStart={(e) => handleCapDragStart(key, e)}
+                                onDragOver={(e) => handleCapChipDragOver(key, e)}
+                                onDrop={(e) => handleCapChipDrop(key, e)}
+                                onDragEnd={handleCapDragEnd}
+                                className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold select-none cursor-grab active:cursor-grabbing transition-all border ${
+                                  isDragging
+                                    ? 'opacity-30 bg-slate-100 border-dashed border-slate-400 scale-95'
+                                    : 'bg-blue-50/90 hover:bg-blue-100/90 text-blue-900 border-blue-200 shadow-2xs'
+                                }`}
+                                title="Drag to swap or reorder hierarchy"
+                              >
+                                <GripVertical className="w-3.5 h-3.5 text-blue-500 pointer-events-none shrink-0" />
+                                <span className="pointer-events-none select-none">{CAPITAL_FIELD_LABELS[key]}</span>
+
+                                {/* Quick nudge buttons */}
+                                {idx > 0 && (
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      moveCapKey(idx, idx - 1);
+                                    }}
+                                    className="text-blue-400 hover:text-blue-800 px-0.5 font-bold hover:bg-blue-200/50 rounded cursor-pointer text-[11px]"
+                                    title={`Move ${CAPITAL_FIELD_LABELS[key]} left`}
+                                    aria-label={`Move ${CAPITAL_FIELD_LABELS[key]} left`}
+                                  >
+                                    ←
+                                  </button>
+                                )}
+                                {idx < capGroupByKeys.length - 1 && (
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      moveCapKey(idx, idx + 1);
+                                    }}
+                                    className="text-blue-400 hover:text-blue-800 px-0.5 font-bold hover:bg-blue-200/50 rounded cursor-pointer text-[11px]"
+                                    title={`Move ${CAPITAL_FIELD_LABELS[key]} right`}
+                                    aria-label={`Move ${CAPITAL_FIELD_LABELS[key]} right`}
+                                  >
+                                    →
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    removeCapGroupKey(key);
+                                  }}
+                                  className="text-blue-500 hover:text-blue-800 ml-0.5 p-0.5 rounded hover:bg-blue-200/60 cursor-pointer"
+                                  title={`Remove ${CAPITAL_FIELD_LABELS[key]}`}
+                                  aria-label={`Remove ${CAPITAL_FIELD_LABELS[key]}`}
+                                >
+                                  <X className="w-3 h-3 pointer-events-none" />
+                                </button>
+                              </div>
+                              {showAfter && (
+                                <div className="w-1 h-6 bg-blue-600 rounded-full animate-pulse ml-1 -mr-0.5" />
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Available Pills to Add */}
+                    {availableCapKeys.length > 0 && (
+                      <div className="flex items-center gap-1.5 ml-1">
+                        <span className="text-[11px] text-slate-400 font-sans">Available:</span>
+                        {availableCapKeys.map((key) => (
+                          <button
+                            key={key}
+                            type="button"
+                            draggable
+                            onDragStart={(e) => handleCapDragStart(key, e)}
+                            onDragEnd={handleCapDragEnd}
+                            onClick={() => addCapGroupKey(key)}
+                            className="flex items-center gap-1 px-2 py-0.5 text-xs rounded border border-dashed border-slate-300 hover:border-blue-400 bg-white hover:bg-blue-50 text-slate-600 hover:text-blue-700 font-medium cursor-grab active:cursor-grabbing transition-colors"
+                            title={`Click or drag into container to group by ${CAPITAL_FIELD_LABELS[key]}`}
                           >
-                            {isDeposit ? 'DEPOSIT' : 'WITHDRAWAL'}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-600 font-sans">{c.accounttype}</td>
-                        <td className="py-2.5 px-3 text-right font-bold text-slate-900">
-                          {isDeposit ? '+' : '-'}${Math.abs(c.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                        </td>
-                        <td className="py-2.5 px-3 font-bold text-slate-600">{c.currency}</td>
-                        <td className="py-2.5 px-3 text-slate-500 font-sans">{c.remarks || '—'}</td>
-                        <td className="py-2.5 px-2 text-center whitespace-nowrap">
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditCapitalModal(c)}
-                              className="p-1 rounded text-slate-400 hover:text-blue-700 hover:bg-blue-50 transition-colors cursor-pointer"
-                              title={`Edit capital entry ${c.broker} $${c.amount}`}
-                              aria-label={`Edit capital entry ${c.broker}`}
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteCapital(c)}
-                              className="p-1 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
-                              title={`Delete capital entry ${c.broker} $${c.amount}`}
-                              aria-label={`Delete capital entry ${c.broker}`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
+                            <Plus className="w-3 h-3 text-slate-400 pointer-events-none" />
+                            <span className="pointer-events-none select-none">{CAPITAL_FIELD_LABELS[key]}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Controls: Reset & Toggle Expand/Collapse */}
+                    <div className="flex items-center gap-1.5 ml-2">
+                      {capGroupByKeys.length !== 3 ||
+                      capGroupByKeys[0] !== 'broker' ||
+                      capGroupByKeys[1] !== 'accounttype' ||
+                      capGroupByKeys[2] !== 'currency' ? (
+                        <button
+                          type="button"
+                          onClick={resetCapToDefault}
+                          className="flex items-center gap-1 px-2 py-1 text-xs border border-slate-200 hover:bg-slate-100 rounded text-slate-600 font-medium cursor-pointer transition-colors"
+                          title="Reset to default (Broker, Account Type, Currency)"
+                        >
+                          <RotateCcw className="w-3 h-3 text-slate-400" />
+                          <span>Reset</span>
+                        </button>
+                      ) : null}
+
+                      {capGroupByKeys.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={toggleAllCapGroups}
+                          className="flex items-center gap-1 px-2.5 py-1 text-xs border border-slate-300 rounded bg-white hover:bg-slate-100 text-slate-700 font-medium cursor-pointer transition-colors shadow-2xs"
+                        >
+                          <ChevronsUpDown className="w-3.5 h-3.5 text-slate-500" />
+                          <span>{areAllCapCollapsed ? 'Expand All' : 'Collapse All'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 text-xs text-slate-500 font-sans">
+                    <span className="px-2.5 py-1 rounded bg-blue-50 border border-blue-200 font-medium text-blue-800">
+                      Clean List Mode
+                    </span>
+                  </div>
                 )}
-              </tbody>
-            </table>
+              </div>
+
+              <div className="flex items-center gap-2 text-xs text-slate-500 font-sans">
+                {capViewMode === 'group' && capGroupByKeys.length > 0 ? (
+                  <span>
+                    Showing <span className="font-semibold text-slate-800">{capital.length}</span> capital transfers across{' '}
+                    <span className="font-semibold text-slate-800">{capitalGroups.length}</span> groups
+                  </span>
+                ) : (
+                  <span>
+                    Showing <span className="font-semibold text-slate-800">{capital.length}</span> capital transfers
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-slate-800 border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px]">
+                    <th className="py-2.5 px-3">Date</th>
+                    <th className="py-2.5 px-3">Broker</th>
+                    <th className="py-2.5 px-3">Flow Type</th>
+                    <th className="py-2.5 px-3">Account Type</th>
+                    <th className="py-2.5 px-3 text-right">Amount</th>
+                    <th className="py-2.5 px-3">Currency</th>
+                    <th className="py-2.5 px-3">Remarks</th>
+                    <th className="py-2.5 px-2 text-center w-20 text-[10px] text-slate-500 font-bold uppercase tracking-wider">
+                      Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono">
+                  {capital.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-400 font-sans">
+                        No capital transfers recorded.
+                      </td>
+                    </tr>
+                  ) : capViewMode === 'group' && capGroupByKeys.length > 0 ? (
+                    capitalGroups.map((group) => {
+                      const isCollapsed = !!capCollapsedGroups[group.key];
+                      return (
+                        <React.Fragment key={group.key}>
+                          <tr
+                            onClick={() => toggleCapGroup(group.key)}
+                            className="bg-slate-50/90 hover:bg-slate-100/90 border-t border-b border-slate-200 cursor-pointer select-none transition-colors"
+                            data-testid={`cap-group-header-${group.key}`}
+                          >
+                            <td colSpan={8} className="py-2 px-3">
+                              <div className="flex flex-wrap items-center gap-3">
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleCapGroup(group.key);
+                                    }}
+                                    className="p-0.5 rounded text-slate-500 hover:text-slate-800 hover:bg-slate-200/60 transition-colors cursor-pointer"
+                                    aria-label={isCollapsed ? `Expand group ${group.label}` : `Collapse group ${group.label}`}
+                                  >
+                                    {isCollapsed ? (
+                                      <ChevronRight className="w-4 h-4 text-slate-500" />
+                                    ) : (
+                                      <ChevronDown className="w-4 h-4 text-blue-700" />
+                                    )}
+                                  </button>
+                                  <span className="font-bold text-slate-900 text-xs font-sans">{group.label}</span>
+                                  <span className="text-[11px] text-slate-500 font-sans font-medium">
+                                    ({group.count} {group.count === 1 ? 'transfer' : 'transfers'})
+                                  </span>
+                                </div>
+
+                                <span className="text-slate-300 select-none">|</span>
+
+                                <div className="flex flex-wrap items-center gap-2 font-mono">
+                                  {Object.values(group.currencySubtotals).map((sub) => {
+                                    const pfx = getCurrencyPrefix(sub.currency);
+                                    return (
+                                      <div key={sub.currency} className="flex items-center gap-1.5 text-xs">
+                                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${getCurrencyBadgeClasses(sub.currency)}`}>
+                                          {sub.currency}
+                                        </span>
+                                        <div className="bg-white px-2 py-0.5 rounded border border-slate-200 flex items-center gap-1 shadow-2xs">
+                                          <span className="text-[10px] uppercase font-sans text-slate-400 font-semibold">Deposits:</span>
+                                          <span className="text-emerald-700 font-bold">
+                                            +{pfx}{sub.deposits.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                          </span>
+                                        </div>
+                                        <div className="bg-white px-2 py-0.5 rounded border border-slate-200 flex items-center gap-1 shadow-2xs">
+                                          <span className="text-[10px] uppercase font-sans text-slate-400 font-semibold">Withdrawals:</span>
+                                          <span className="text-rose-700 font-bold">
+                                            -{pfx}{sub.withdrawals.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                          </span>
+                                        </div>
+                                        <div className="bg-white px-2 py-0.5 rounded border border-slate-200 flex items-center gap-1 shadow-2xs">
+                                          <span className="text-[10px] uppercase font-sans text-slate-400 font-semibold">Net:</span>
+                                          <span className={`font-bold ${sub.netAmount >= 0 ? 'text-blue-700' : 'text-amber-700'}`}>
+                                            {sub.netAmount >= 0 ? '+' : '-'}{pfx}{Math.abs(sub.netAmount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                          {!isCollapsed && group.records.map((c, i) => renderCapitalRow(c, i, true))}
+                        </React.Fragment>
+                      );
+                    })
+                  ) : (
+                    capital.map((c, i) => renderCapitalRow(c, i, false))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
         {/* Costs Tab Content */}
         {activeTab === 'costs' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-slate-800 border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px]">
-                  <th className="py-2.5 px-3">Date</th>
-                  <th className="py-2.5 px-3">Cost Type</th>
-                  <th className="py-2.5 px-3">Trade Link</th>
-                  <th className="py-2.5 px-3 text-right">Amount</th>
-                  <th className="py-2.5 px-3">Currency</th>
-                  <th className="py-2.5 px-3">Remarks</th>
-                  <th className="py-2.5 px-2 text-center w-20 text-[10px] text-slate-500 font-bold uppercase tracking-wider">
-                    Actions
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 font-mono">
-                {costs.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-8 text-center text-slate-400 font-sans">
-                      No standalone transaction costs recorded.
-                    </td>
-                  </tr>
+          <div>
+            {/* Costs Toolbar: View Mode Switch & Grouping Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-slate-50 border-b border-slate-200">
+              <div className="flex flex-wrap items-center gap-3">
+                {/* View Mode Toggle Segmented Control */}
+                <div className="inline-flex rounded-md border border-slate-300 bg-slate-200/60 p-0.5 text-xs font-semibold shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setCostViewMode('group')}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                      costViewMode === 'group'
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+                    }`}
+                    title="Grouped Mode"
+                    aria-label="Grouped Mode"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>Grouped</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCostViewMode('list')}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                      costViewMode === 'list'
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+                    }`}
+                    title="List Mode (Flat Clean View)"
+                    aria-label="List Mode"
+                  >
+                    <List className="w-3.5 h-3.5" />
+                    <span>List</span>
+                  </button>
+                </div>
+
+                {costViewMode === 'group' ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5 text-slate-700 font-semibold text-xs">
+                      <span>Group By:</span>
+                    </div>
+
+                    {/* Drop Zone / Active Grouping Chips */}
+                    <div
+                      className="flex flex-wrap items-center gap-1.5 p-1 bg-white border border-slate-300 rounded-md min-h-[32px] transition-colors"
+                      data-testid="cost-group-chips-container"
+                      onDragOver={handleCostContainerDragOver}
+                      onDrop={handleCostContainerDrop}
+                    >
+                      {costGroupByKeys.length === 0 ? (
+                        <span className="text-xs text-slate-400 italic px-2">None (Flat List)</span>
+                      ) : (
+                        costGroupByKeys.map((key, idx) => {
+                          const isDragging = costDraggedKey === key;
+                          const showBefore = costDropIndicator?.key === key && costDropIndicator.position === 'before';
+                          const showAfter = costDropIndicator?.key === key && costDropIndicator.position === 'after';
+
+                          return (
+                            <div key={key} className="flex items-center">
+                              {showBefore && (
+                                <div className="w-1 h-6 bg-blue-600 rounded-full animate-pulse mr-1 -ml-0.5" />
+                              )}
+                              <div
+                                draggable
+                                onDragStart={(e) => handleCostDragStart(key, e)}
+                                onDragOver={(e) => handleCostChipDragOver(key, e)}
+                                onDrop={(e) => handleCostChipDrop(key, e)}
+                                onDragEnd={handleCostDragEnd}
+                                className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold select-none cursor-grab active:cursor-grabbing transition-all border ${
+                                  isDragging
+                                    ? 'opacity-30 bg-slate-100 border-dashed border-slate-400 scale-95'
+                                    : 'bg-blue-50/90 hover:bg-blue-100/90 text-blue-900 border-blue-200 shadow-2xs'
+                                }`}
+                                title="Drag to swap or reorder hierarchy"
+                              >
+                                <GripVertical className="w-3.5 h-3.5 text-blue-500 pointer-events-none shrink-0" />
+                                <span className="pointer-events-none select-none">{COST_FIELD_LABELS[key]}</span>
+
+                                {/* Quick nudge buttons */}
+                                {idx > 0 && (
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      moveCostKey(idx, idx - 1);
+                                    }}
+                                    className="text-blue-400 hover:text-blue-800 px-0.5 font-bold hover:bg-blue-200/50 rounded cursor-pointer text-[11px]"
+                                    title={`Move ${COST_FIELD_LABELS[key]} left`}
+                                    aria-label={`Move ${COST_FIELD_LABELS[key]} left`}
+                                  >
+                                    ←
+                                  </button>
+                                )}
+                                {idx < costGroupByKeys.length - 1 && (
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      moveCostKey(idx, idx + 1);
+                                    }}
+                                    className="text-blue-400 hover:text-blue-800 px-0.5 font-bold hover:bg-blue-200/50 rounded cursor-pointer text-[11px]"
+                                    title={`Move ${COST_FIELD_LABELS[key]} right`}
+                                    aria-label={`Move ${COST_FIELD_LABELS[key]} right`}
+                                  >
+                                    →
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    removeCostGroupKey(key);
+                                  }}
+                                  className="text-blue-500 hover:text-blue-800 ml-0.5 p-0.5 rounded hover:bg-blue-200/60 cursor-pointer"
+                                  title={`Remove ${COST_FIELD_LABELS[key]}`}
+                                  aria-label={`Remove ${COST_FIELD_LABELS[key]}`}
+                                >
+                                  <X className="w-3 h-3 pointer-events-none" />
+                                </button>
+                              </div>
+                              {showAfter && (
+                                <div className="w-1 h-6 bg-blue-600 rounded-full animate-pulse ml-1 -mr-0.5" />
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Available Pills to Add */}
+                    {availableCostKeys.length > 0 && (
+                      <div className="flex items-center gap-1.5 ml-1">
+                        <span className="text-[11px] text-slate-400 font-sans">Available:</span>
+                        {availableCostKeys.map((key) => (
+                          <button
+                            key={key}
+                            type="button"
+                            draggable
+                            onDragStart={(e) => handleCostDragStart(key, e)}
+                            onDragEnd={handleCostDragEnd}
+                            onClick={() => addCostGroupKey(key)}
+                            className="flex items-center gap-1 px-2 py-0.5 text-xs rounded border border-dashed border-slate-300 hover:border-blue-400 bg-white hover:bg-blue-50 text-slate-600 hover:text-blue-700 font-medium cursor-grab active:cursor-grabbing transition-colors"
+                            title={`Click or drag into container to group by ${COST_FIELD_LABELS[key]}`}
+                          >
+                            <Plus className="w-3 h-3 text-slate-400 pointer-events-none" />
+                            <span className="pointer-events-none select-none">{COST_FIELD_LABELS[key]}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Controls: Reset & Toggle Expand/Collapse */}
+                    <div className="flex items-center gap-1.5 ml-2">
+                      {costGroupByKeys.length !== 2 ||
+                      costGroupByKeys[0] !== 'cost_type' ||
+                      costGroupByKeys[1] !== 'currency' ? (
+                        <button
+                          type="button"
+                          onClick={resetCostToDefault}
+                          className="flex items-center gap-1 px-2 py-1 text-xs border border-slate-200 hover:bg-slate-100 rounded text-slate-600 font-medium cursor-pointer transition-colors"
+                          title="Reset to default (Cost Type, Currency)"
+                        >
+                          <RotateCcw className="w-3 h-3 text-slate-400" />
+                          <span>Reset</span>
+                        </button>
+                      ) : null}
+
+                      {costGroupByKeys.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={toggleAllCostGroups}
+                          className="flex items-center gap-1 px-2.5 py-1 text-xs border border-slate-300 rounded bg-white hover:bg-slate-100 text-slate-700 font-medium cursor-pointer transition-colors shadow-2xs"
+                        >
+                          <ChevronsUpDown className="w-3.5 h-3.5 text-slate-500" />
+                          <span>{areAllCostCollapsed ? 'Expand All' : 'Collapse All'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 ) : (
-                  costs.map((co, i) => (
-                    <tr key={co.id || i} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-2.5 px-3 text-slate-600">{formatTradeDate(co.date)}</td>
-                      <td className="py-2.5 px-3 font-semibold text-slate-900 uppercase">{co.cost_type.replace('_', ' ')}</td>
-                      <td className="py-2.5 px-3 text-slate-500">{co.trade_id ? `#${co.trade_id}` : 'Standalone'}</td>
-                      <td className="py-2.5 px-3 text-right font-bold text-red-700">
-                        -${co.amount.toFixed(2)}
-                      </td>
-                      <td className="py-2.5 px-3 font-bold text-slate-600">{co.currency}</td>
-                      <td className="py-2.5 px-3 text-slate-500 font-sans">{co.remarks || '—'}</td>
-                      <td className="py-2.5 px-2 text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditCostModal(co)}
-                            className="p-1 rounded text-slate-400 hover:text-blue-700 hover:bg-blue-50 transition-colors cursor-pointer"
-                            title={`Edit cost entry ${co.cost_type}`}
-                            aria-label={`Edit cost entry ${co.cost_type}`}
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteCost(co)}
-                            className="p-1 rounded text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
-                            title={`Delete cost entry ${co.cost_type}`}
-                            aria-label={`Delete cost entry ${co.cost_type}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                  <div className="flex items-center gap-2 text-xs text-slate-500 font-sans">
+                    <span className="px-2.5 py-1 rounded bg-blue-50 border border-blue-200 font-medium text-blue-800">
+                      Clean List Mode
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 text-xs text-slate-500 font-sans">
+                {costViewMode === 'group' && costGroupByKeys.length > 0 ? (
+                  <span>
+                    Showing <span className="font-semibold text-slate-800">{costs.length}</span> transaction costs across{' '}
+                    <span className="font-semibold text-slate-800">{costGroups.length}</span> groups
+                  </span>
+                ) : (
+                  <span>
+                    Showing <span className="font-semibold text-slate-800">{costs.length}</span> transaction costs
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-slate-800 border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold uppercase tracking-wider text-[11px]">
+                    <th className="py-2.5 px-3">Date</th>
+                    <th className="py-2.5 px-3">Cost Type</th>
+                    <th className="py-2.5 px-3">Trade Link</th>
+                    <th className="py-2.5 px-3 text-right">Amount</th>
+                    <th className="py-2.5 px-3">Currency</th>
+                    <th className="py-2.5 px-3">Remarks</th>
+                    <th className="py-2.5 px-2 text-center w-20 text-[10px] text-slate-500 font-bold uppercase tracking-wider">
+                      Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono">
+                  {costs.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-400 font-sans">
+                        No standalone transaction costs recorded.
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  ) : costViewMode === 'group' && costGroupByKeys.length > 0 ? (
+                    costGroups.map((group) => {
+                      const isCollapsed = !!costCollapsedGroups[group.key];
+                      return (
+                        <React.Fragment key={group.key}>
+                          <tr
+                            onClick={() => toggleCostGroup(group.key)}
+                            className="bg-slate-50/90 hover:bg-slate-100/90 border-t border-b border-slate-200 cursor-pointer select-none transition-colors"
+                            data-testid={`cost-group-header-${group.key}`}
+                          >
+                            <td colSpan={7} className="py-2 px-3">
+                              <div className="flex flex-wrap items-center gap-3">
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleCostGroup(group.key);
+                                    }}
+                                    className="p-0.5 rounded text-slate-500 hover:text-slate-800 hover:bg-slate-200/60 transition-colors cursor-pointer"
+                                    aria-label={isCollapsed ? `Expand group ${group.label}` : `Collapse group ${group.label}`}
+                                  >
+                                    {isCollapsed ? (
+                                      <ChevronRight className="w-4 h-4 text-slate-500" />
+                                    ) : (
+                                      <ChevronDown className="w-4 h-4 text-blue-700" />
+                                    )}
+                                  </button>
+                                  <span className="font-bold text-slate-900 text-xs font-sans">{group.label}</span>
+                                  <span className="text-[11px] text-slate-500 font-sans font-medium">
+                                    ({group.count} {group.count === 1 ? 'cost' : 'costs'})
+                                  </span>
+                                </div>
+
+                                <span className="text-slate-300 select-none">|</span>
+
+                                <div className="flex flex-wrap items-center gap-2 font-mono">
+                                  {Object.values(group.currencySubtotals).map((sub) => {
+                                    const pfx = getCurrencyPrefix(sub.currency);
+                                    return (
+                                      <div key={sub.currency} className="flex items-center gap-1.5 text-xs">
+                                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${getCurrencyBadgeClasses(sub.currency)}`}>
+                                          {sub.currency}
+                                        </span>
+                                        <div className="bg-white px-2 py-0.5 rounded border border-slate-200 flex items-center gap-1 shadow-2xs">
+                                          <span className="text-[10px] uppercase font-sans text-slate-400 font-semibold">Total:</span>
+                                          <span className="text-rose-700 font-bold">
+                                            -{pfx}{sub.totalAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                          {!isCollapsed && group.records.map((co, i) => renderCostRow(co, i, true))}
+                        </React.Fragment>
+                      );
+                    })
+                  ) : (
+                    costs.map((co, i) => renderCostRow(co, i, false))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>
@@ -2579,6 +3743,13 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
         </ModalDialog>
       )}
 
+      {/* Shared Datalist for Dynamic Cost Types Autocomplete */}
+      <datalist id="cost-types-datalist">
+        {distinctCostTypes.map((t) => (
+          <option key={t} value={t} />
+        ))}
+      </datalist>
+
       {/* Modal Dialog for New Cost */}
       {activeTab === 'costs' && (
         <ModalDialog
@@ -2609,18 +3780,17 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-slate-700 font-semibold mb-1">Cost Type</label>
-                <select
+                <input
+                  type="text"
+                  list="cost-types-datalist"
                   value={costType}
                   onChange={(e) => setCostType(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded bg-white font-semibold focus:ring-1 focus:ring-blue-700 outline-hidden"
-                >
-                  <option value="commission">Commission</option>
-                  <option value="sec_fee">SEC Fee</option>
-                  <option value="finra_taf">FINRA TAF</option>
-                  <option value="platform_fee">Platform / Custody Fee</option>
-                  <option value="borrow_fee">Borrow Fee (Short)</option>
-                  <option value="other">Other</option>
-                </select>
+                  placeholder="Select or type cost type (e.g. Margin Cost)"
+                  required
+                  maxLength={32}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded font-medium text-slate-800 bg-white focus:ring-1 focus:ring-blue-700 outline-hidden placeholder:text-slate-400"
+                  data-testid="new-cost-type-input"
+                />
               </div>
               <div>
                 <label className="block text-slate-700 font-semibold mb-1">Amount ($)</label>
@@ -2840,18 +4010,17 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({ initialTab =
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-slate-700 font-semibold mb-1">Cost Type</label>
-                <select
+                <input
+                  type="text"
+                  list="cost-types-datalist"
                   value={editCostType}
                   onChange={(e) => setEditCostType(e.target.value)}
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded font-semibold bg-white focus:ring-1 focus:ring-blue-700 outline-hidden uppercase"
-                >
-                  <option value="commission">Commission</option>
-                  <option value="platform_fee">Platform Fee</option>
-                  <option value="stamp_duty">Stamp Duty</option>
-                  <option value="exchange_fee">Exchange Fee</option>
-                  <option value="financing_interest">Financing Interest</option>
-                  <option value="other">Other</option>
-                </select>
+                  placeholder="Select or type cost type (e.g. Margin Cost)"
+                  required
+                  maxLength={32}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded font-medium text-slate-800 bg-white focus:ring-1 focus:ring-blue-700 outline-hidden placeholder:text-slate-400"
+                  data-testid="edit-cost-type-input"
+                />
               </div>
               <div>
                 <label className="block text-slate-700 font-semibold mb-1">Fee Amount</label>
