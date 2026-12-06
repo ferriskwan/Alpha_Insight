@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from backend.db.models import AgentCommitteeRun
 from backend.db.session import get_db_session
 from backend.dependencies import get_current_user_optional
 from backend.repositories.committee_repo import (
     build_sector_committee_context,
     create_committee_run_with_outputs,
+    find_today_live_sector_run,
     get_latest_sector_committee_payload,
 )
 from backend.repositories.market_repo import get_eod_data
@@ -169,21 +167,15 @@ async def refresh_sector_committee(
     user_id = user.id if user else 1
     clean_sym = symbol.strip().upper()
 
-    # Enforce strict 1-analysis-per-day quota
-    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    existing_today_run = db.scalar(
-        select(AgentCommitteeRun)
-        .where(AgentCommitteeRun.created_at >= today_start)
-        .order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id))
-        .limit(1)
-    )
+    # Enforce 1 live AI analysis per sector per day (baseline & failed fallback runs never consume quota)
+    existing_today_run = find_today_live_sector_run(db=db, symbol=clean_sym)
     if existing_today_run:
         res = get_latest_sector_committee_payload(
             db=db, symbol=clean_sym, run_id=existing_today_run.id, user_id=user_id
         )
         res["daily_quota_reached"] = True
         res["daily_quota_message"] = (
-            f"Daily AI Analysis quota reached (1 run per day). "
+            f"Daily AI Analysis quota reached for {clean_sym} (1 live run per day). "
             f"Loaded today's active analysis (Run #{existing_today_run.id})."
         )
         return res

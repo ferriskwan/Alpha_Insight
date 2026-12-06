@@ -53,8 +53,8 @@ describe('Epic 0.3 Frontend Sub-Applications Unit & Interaction Tests', () => {
     expect(screen.getByText('Cash Available')).toBeInTheDocument();
     expect(screen.getByText('Portfolio Equity Curve vs SPY Benchmark')).toBeInTheDocument();
     expect(screen.getByText('Cumulative Realized vs Unrealized PnL')).toBeInTheDocument();
-    expect(screen.getByText('Asset & Currency Exposure Distribution')).toBeInTheDocument();
-    expect(screen.getByText('Daily PnL & High-Water Mark Drawdown')).toBeInTheDocument();
+    expect(screen.getByText('Chart 3: Asset & Currency Exposure Distribution')).toBeInTheDocument();
+    expect(screen.getByText('Chart 4: GICS Sector Performance Heatmap')).toBeInTheDocument();
   });
 
   it('renders TransactionsView with 3-tab ledger and order ticket modal', async () => {

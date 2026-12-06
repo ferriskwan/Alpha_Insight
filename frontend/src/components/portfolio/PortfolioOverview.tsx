@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import apiClient from '../../services/apiClient';
 import ProviderFallbackBanner from '../common/ProviderFallbackBanner';
+import { GicsSectorTreemap, SECTOR_HORIZONS } from '../research/GicsSectorTreemap';
 import {
   PortfolioOverviewResponse,
   PortfolioCommentaryResponse,
@@ -30,6 +31,7 @@ import {
   PortfolioStockPnLPoint,
   PortfolioTradeAnnotation,
   PortfolioCapitalAnnotation,
+  SectorPerformanceResponse,
 } from '../../types/api';
 
 // Colors strictly selected from design system APPROVED_PALETTE
@@ -45,14 +47,23 @@ const STOCK_COLORS = [
   '#D97706', // Dark amber
 ];
 
-const formatHoldingsKValue = (val: number): string => {
+const getCurrencyPrefix = (ccy: string): string => {
+  const upper = (ccy || 'USD').toUpperCase();
+  if (upper === 'SGD') return 'S$';
+  if (upper === 'HKD') return 'HK$';
+  if (upper === 'USD') return '$';
+  return `${upper} `;
+};
+
+const formatHoldingsKValue = (val: number, ccy = 'USD'): string => {
+  const prefix = getCurrencyPrefix(ccy);
   if (Math.abs(val) >= 1_000_000) {
-    return `$${(val / 1_000_000).toFixed(1)}M`;
+    return `${prefix}${(val / 1_000_000).toFixed(1)}M`;
   }
   if (Math.abs(val) >= 1_000) {
-    return `$${(val / 1_000).toFixed(0)}k`;
+    return `${prefix}${(val / 1_000).toFixed(0)}k`;
   }
-  return `$${val.toFixed(0)}`;
+  return `${prefix}${val.toFixed(0)}`;
 };
 
 
@@ -149,6 +160,9 @@ export const PortfolioOverview: React.FC = () => {
   const [commentaryData, setCommentaryData] = useState<PortfolioCommentaryResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [commentaryLoading, setCommentaryLoading] = useState<boolean>(false);
+  const [sectorHorizon, setSectorHorizon] = useState<string>('1D');
+  const [sectorPerf, setSectorPerf] = useState<SectorPerformanceResponse | null>(null);
+  const [sectorLoading, setSectorLoading] = useState<boolean>(false);
 
   // Top Parameters
   const [currency, setCurrency] = useState<string>('SGD');
@@ -261,6 +275,9 @@ export const PortfolioOverview: React.FC = () => {
         ? await apiClient.refreshPortfolioCommentary({ currency: ccy, date: dt })
         : await apiClient.getPortfolioCommentary({ currency: ccy, date: dt });
       setCommentaryData(res);
+      if (force) {
+        setData((prev) => (prev ? { ...prev, fallback_warning: res.fallback_warning ?? null } : prev));
+      }
     } catch {
       // Graceful fallback if commentary is offline
     } finally {
@@ -272,6 +289,26 @@ export const PortfolioOverview: React.FC = () => {
     fetchOverview(currency, timeframe, selectedDate);
     fetchCommentary(currency, selectedDate, false);
   }, [currency, timeframe, selectedDate]);
+
+  useEffect(() => {
+    if (typeof apiClient.getSectorPerformance !== 'function') return;
+    let cancelled = false;
+    setSectorLoading(true);
+    apiClient
+      .getSectorPerformance(sectorHorizon)
+      .then((res) => {
+        if (!cancelled) setSectorPerf(res);
+      })
+      .catch(() => {
+        // Non-blocking fallback when sector endpoint is offline
+      })
+      .finally(() => {
+        if (!cancelled) setSectorLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sectorHorizon]);
 
   const kpis = useMemo(() => {
     return {
@@ -468,33 +505,6 @@ export const PortfolioOverview: React.FC = () => {
   const chart3Data = useMemo(() => {
     return data?.chart3_asset_allocation || [];
   }, [data]);
-
-  // Chart 4: Daily PnL and Drawdown
-  const chart4Series = useMemo(() => {
-    return data?.chart4_daily_pnl_drawdown || [];
-  }, [data]);
-
-  const chart4Stats = useMemo(() => {
-    if (!chart4Series.length) return null;
-    let maxAbsPnL = 100;
-    let minDDPct = 0;
-    for (const pt of chart4Series) {
-      maxAbsPnL = Math.max(maxAbsPnL, Math.abs(pt.dailyPnL));
-      minDDPct = Math.min(minDDPct, pt.drawdownPct);
-    }
-    const zeroY = padTop + plotH * 0.55;
-    const maxBarH = plotH * 0.4;
-    const toBarY = (val: number) => (val >= 0 ? zeroY - (val / maxAbsPnL) * maxBarH : zeroY);
-    const toBarH = (val: number) => Math.max(1, (Math.abs(val) / maxAbsPnL) * maxBarH);
-    const toX = (idx: number) => padLeft + (idx / Math.max(1, chart4Series.length - 1)) * plotW;
-    const barW = Math.max(2, Math.min(8, (plotW / chart4Series.length) * 0.65));
-
-    const ddRange = Math.abs(minDDPct) || 1;
-    const toYDD = (ddPct: number) => padTop + (Math.abs(ddPct) / ddRange) * (plotH * 0.45);
-    const ptsDD = chart4Series.map((pt, i) => `${toX(i)},${toYDD(pt.drawdownPct)}`).join(' ');
-
-    return { maxAbsPnL, minDDPct, zeroY, toBarY, toBarH, toX, barW, ptsDD, toYDD };
-  }, [chart4Series, plotW, plotH, padLeft, padTop]);
 
   // Exact sub-pixel mouse-to-SVG coordinate mapping resolving hover alignment
   const getHoverIndexFromEvent = (
@@ -1476,7 +1486,7 @@ export const PortfolioOverview: React.FC = () => {
               <div>
                 <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
                   <span className="w-2.5 h-2.5 rounded-full bg-indigo-500 inline-block" />
-                  Asset & Currency Exposure Distribution
+                  Chart 3: Asset & Currency Exposure Distribution
                 </h3>
                 <span className="text-[10px] text-slate-500 font-sans block mt-0.5">
                   Holdings as of <span className="font-semibold text-slate-800 font-mono underline decoration-indigo-400">{selectedDate || 'latest'}</span> (Active portfolio holdings)
@@ -1654,7 +1664,7 @@ export const PortfolioOverview: React.FC = () => {
                             </span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0 font-semibold text-slate-700 whitespace-nowrap">
-                            <span>{formatHoldingsKValue(itemVal)}</span>
+                            <span>{formatHoldingsKValue(itemVal, currency)}</span>
                             <span className="text-slate-400 font-normal">{itemPct.toFixed(1)}%</span>
                           </div>
                         </div>
@@ -1666,183 +1676,47 @@ export const PortfolioOverview: React.FC = () => {
             </div>
           </div>
 
-          {/* Chart 4: Daily PnL & High-Water Mark Drawdown (Bottom-Right) */}
-          <div className="space-y-2 bg-white p-3 rounded-lg border border-slate-200">
+          {/* Chart 4: GICS Sector Performance Heatmap (Bottom-Right) */}
+          <div className="min-w-0 overflow-hidden space-y-2 bg-white p-3 rounded-lg border border-slate-200 flex flex-col justify-between" data-testid="portfolio-sector-heatmap-card">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" />
-                  Daily PnL & High-Water Mark Drawdown
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" />
+                  Chart 4: GICS Sector Performance Heatmap
                 </h3>
-                <span className="text-[10px] text-slate-400 font-sans block">
-                  Daily net profit distribution with institutional peak drawdown curve
+                <span className="text-[10px] text-slate-500 font-sans block mt-0.5">
+                  Treemap sorted by {sectorHorizon} return
+                  {sectorPerf && (
+                    <span className="ml-2 font-mono text-slate-600">
+                      SPY: {sectorPerf.benchmarkReturn >= 0 ? '+' : ''}
+                      {sectorPerf.benchmarkReturn.toFixed(2)}%
+                    </span>
+                  )}
                 </span>
               </div>
-              {chart4Stats && (
-                <div className="flex items-center gap-3 text-[11px] font-mono">
-                  <span className="text-rose-600 font-bold flex items-center gap-1">
-                    <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" />
-                    Max DD: {chart4Stats.minDDPct.toFixed(2)}%
-                  </span>
-                </div>
-              )}
+              <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px]" role="group" aria-label="Sector Heatmap Horizon">
+                {SECTOR_HORIZONS.map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    onClick={() => setSectorHorizon(h)}
+                    className={`px-1.5 py-0.5 rounded font-mono font-semibold transition-colors cursor-pointer ${
+                      sectorHorizon === h ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {h}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            <div className="relative w-full overflow-hidden bg-slate-50 rounded-lg border border-slate-200 p-2">
-              {chart4Series.length === 0 ? (
-                <div className="h-64 flex items-center justify-center text-xs text-slate-400 font-mono">
-                  No daily PnL distribution data available.
+            <div className="relative w-full min-w-0 overflow-hidden bg-slate-50 rounded-lg border border-slate-200 p-2 min-h-[256px] flex flex-col justify-center">
+              {sectorLoading && !sectorPerf ? (
+                <div className="h-60 flex items-center justify-center text-xs text-slate-400 font-mono">
+                  Loading GICS sector performance...
                 </div>
               ) : (
-                <svg
-                  viewBox={`0 0 ${chartWidth} ${chartHeight}`}
-                  preserveAspectRatio="none"
-                  className="w-full h-64 select-none"
-                  onMouseMove={(e) => {
-                    const idx = getHoverIndexFromEvent(e, chart4Series.length);
-                    if (idx !== null) setHoverIdx(idx);
-                  }}
-                  onMouseLeave={() => setHoverIdx(null)}
-                >
-                  {/* Gridlines */}
-                  {[0, 0.5, 1].map((pct, i) => {
-                    const y = padTop + pct * plotH;
-                    return (
-                      <line
-                        key={i}
-                        x1={padLeft}
-                        y1={y}
-                        x2={chartWidth - padRight}
-                        y2={y}
-                        stroke="#E2E8F0"
-                        strokeDasharray="3 3"
-                      />
-                    );
-                  })}
-
-                  {/* Axis lines */}
-                  <line x1={padLeft} y1={padTop} x2={padLeft} y2={padTop + plotH} stroke="#94A3B8" strokeWidth="1.5" />
-                  <line x1={padLeft} y1={padTop + plotH} x2={chartWidth - padRight} y2={padTop + plotH} stroke="#94A3B8" strokeWidth="1.5" />
-
-                  {/* Zero reference line for daily PnL */}
-                  {chart4Stats && (
-                    <line
-                      x1={padLeft}
-                      y1={chart4Stats.zeroY}
-                      x2={chartWidth - padRight}
-                      y2={chart4Stats.zeroY}
-                      stroke="#94A3B8"
-                      strokeWidth="1"
-                    />
-                  )}
-
-                  {/* Daily PnL Bars */}
-                  {chart4Stats &&
-                    chart4Series.map((pt, i) => {
-                      const isPos = pt.dailyPnL >= 0;
-                      const bx = chart4Stats.toX(i) - chart4Stats.barW / 2;
-                      const by = chart4Stats.toBarY(pt.dailyPnL);
-                      const bh = chart4Stats.toBarH(pt.dailyPnL);
-                      return (
-                        <rect
-                          key={i}
-                          x={bx}
-                          y={by}
-                          width={chart4Stats.barW}
-                          height={bh}
-                          fill={isPos ? '#34D399' : '#FB7185'}
-                          opacity={hoverIdx === i ? 1 : 0.8}
-                          rx="1"
-                        />
-                      );
-                    })}
-
-                  {/* Drawdown polyline */}
-                  {chart4Stats && (
-                    <polyline
-                      fill="none"
-                      stroke="#FB7185"
-                      strokeWidth="2"
-                      points={chart4Stats.ptsDD}
-                    />
-                  )}
-
-                  {/* Crosshair indicator */}
-                  {hoverIdx !== null && chart4Stats && hoverIdx < chart4Series.length && (
-                    <g>
-                      <line
-                        x1={chart4Stats.toX(hoverIdx)}
-                        y1={padTop}
-                        x2={chart4Stats.toX(hoverIdx)}
-                        y2={padTop + plotH}
-                        stroke="#64748B"
-                        strokeWidth="1.5"
-                        strokeDasharray="4 4"
-                      />
-                      <circle
-                        cx={chart4Stats.toX(hoverIdx)}
-                        cy={chart4Stats.toYDD(chart4Series[hoverIdx].drawdownPct)}
-                        r="4"
-                        fill="#FB7185"
-                        stroke="#FFFFFF"
-                        strokeWidth="1.5"
-                      />
-                    </g>
-                  )}
-
-                  {/* X-axis date labels */}
-                  {chart4Series.length > 0 && chart4Stats && (
-                    <>
-                      {[0, Math.floor((chart4Series.length - 1) / 4), Math.floor((chart4Series.length - 1) / 2), Math.floor((3 * (chart4Series.length - 1)) / 4), chart4Series.length - 1].map((idx, i) => {
-                        const ptX = chart4Stats.toX(idx);
-                        const isFirst = i === 0;
-                        const isLast = i === 4;
-                        return (
-                          <g key={i}>
-                            <line x1={ptX} y1={padTop + plotH} x2={ptX} y2={padTop + plotH + 5} stroke="#94A3B8" strokeWidth="1" />
-                            <text
-                              x={ptX}
-                              y={chartHeight - 10}
-                              textAnchor={isFirst ? 'start' : isLast ? 'end' : 'middle'}
-                              className="text-[10px] font-mono fill-slate-500 font-medium"
-                            >
-                              {chart4Series[idx].date}
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </>
-                  )}
-                </svg>
-              )}
-
-              {/* Tooltip for Chart 4 */}
-              {hoverIdx !== null && hoverIdx < chart4Series.length && (
-                <div
-                  className={`absolute top-4 ${
-                    hoverIdx < chart4Series.length / 2 ? 'right-6' : 'left-16'
-                  } bg-slate-900 text-white p-2.5 rounded-lg border border-slate-700 text-xs font-mono shadow-xl pointer-events-none z-20 animate-in fade-in duration-100`}
-                >
-                  <div className="font-bold text-slate-200 border-b border-slate-700 pb-1 mb-1.5 flex items-center justify-between gap-4">
-                    <span>{chart4Series[hoverIdx].date}</span>
-                    <span className="text-[10px] text-slate-400 font-sans uppercase">Daily Metric</span>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="flex justify-between gap-4">
-                      <span className="text-slate-400">Daily PnL:</span>
-                      <span className={chart4Series[hoverIdx].dailyPnL >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-                        {chart4Series[hoverIdx].dailyPnL >= 0 ? '+' : ''}
-                        {currency} {chart4Series[hoverIdx].dailyPnL.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-4">
-                      <span className="text-rose-400">Drawdown:</span>
-                      <span className="font-bold text-rose-300">
-                        {chart4Series[hoverIdx].drawdownPct.toFixed(2)}%
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                <GicsSectorTreemap sectors={sectorPerf?.sectors || []} sortBy="return" compact />
               )}
             </div>
           </div>

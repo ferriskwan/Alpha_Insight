@@ -166,11 +166,14 @@ def get_fx_symbols(
 ) -> list[dict[str, str]]:
     """Return distinct foreign currencies from watchlist with incremental fetch start dates."""
     clean_global_start = _format_date(global_startdate)
-    currencies = list(
-        db.scalars(
+    watchlist_currencies = [
+        cur.strip().upper()
+        for cur in db.scalars(
             select(Watchlist.currency).where(Watchlist.currency.isnot(None), Watchlist.currency != "USD").distinct()
         ).all()
-    )
+        if cur and cur.strip()
+    ]
+    currencies = sorted(set(watchlist_currencies) | {"SGD", "HKD"})
     result = []
     for cur in currencies:
         if not cur:

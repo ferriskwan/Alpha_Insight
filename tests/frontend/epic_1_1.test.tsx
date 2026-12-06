@@ -213,8 +213,8 @@ describe('Epic 1.1: By Industry / Sector Research Frontend Tests', () => {
 
     render(<IndustrySectorView />);
 
-    // Dropdowns removed per user request:
-    expect(screen.queryByRole('combobox', { name: /Agent Model/i })).not.toBeInTheDocument();
+    // Agent Model dropdown is available next to AI Analysis (Epic 1.1.2); redundant Sector dropdown stays removed:
+    expect(screen.getByRole('combobox', { name: /Agent Model/i })).toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: /Sector/i })).not.toBeInTheDocument();
 
     // AI Analysis button dispatches with default model and enforces 1/day limit
@@ -396,7 +396,7 @@ describe('Epic 1.1: Portfolio Overview Refinements Frontend Tests', () => {
     expect(screen.getAllByText(/287,517\b/).length).toBeGreaterThan(0);
 
     // 5. Timeframe defaults to 6M
-    const tf6M = screen.getByRole('button', { name: '6M' });
+    const tf6M = screen.getAllByRole('button', { name: '6M' })[0];
     expect(tf6M).toHaveClass('bg-blue-600');
 
     // 6. Holdings Pie Chart quotes date explicitly and displays symbols clearly

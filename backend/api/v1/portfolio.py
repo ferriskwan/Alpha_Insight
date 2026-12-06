@@ -123,6 +123,7 @@ def refresh_portfolio_commentary(
         currency=currency,
         as_of_date=date_param,
         force_refresh=True,
+        invoke_llm=True,
     )
 
 

@@ -39,6 +39,30 @@ from backend.services.prompt_builder import (
 
 logger = logging.getLogger(__name__)
 
+BASELINE_PROVIDER = "deterministic"
+BASELINE_MODEL = "quantitative-baseline"
+
+
+def _classify_gemini_fallback_warning(err_str: str) -> str:
+    """Classify a Gemini exception string into an accurate user-facing fallback warning."""
+    err_lower = err_str.lower()
+    if "spending cap" in err_lower or "spend cap" in err_lower:
+        return (
+            "Google Gemini monthly spending cap reached (429 RESOURCE_EXHAUSTED). "
+            "Adjust your project spend cap in AI Studio. Operating in deterministic fallback mode."
+        )
+    if "402" in err_str or "prepayment credits" in err_lower or "credits are depleted" in err_lower:
+        return "Google Gemini credits depleted (402 RESOURCE_EXHAUSTED). Operating in deterministic fallback mode."
+    if "401" in err_str or "API_KEY_INVALID" in err_str:
+        return "Google Gemini API key invalid or unauthorized. Operating in deterministic fallback mode."
+    if "429" in err_str or "RATE_LIMIT" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+        return (
+            "Google Gemini rate limit or quota exceeded (429 RESOURCE_EXHAUSTED). "
+            "Operating in deterministic fallback mode."
+        )
+    clean_err = err_str[:100].rstrip(".")
+    return f"Google Gemini provider error: {clean_err}. Operating in deterministic fallback mode."
+
 
 def get_supported_models() -> list[ModelOptionItem]:
     """Return available AI models with gemini-4-neon as default."""
@@ -188,6 +212,10 @@ async def _invoke_llm_text(
 ) -> str:
     """Invoke Gemini or Kimi for a specialist prompt and fall back deterministically if offline."""
     settings = get_settings()
+    if provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
+        return _generate_deterministic_role_report(
+            symbol, role_tag, BASELINE_PROVIDER, BASELINE_MODEL, domain_metrics, past_outputs
+        )
     if provider == "kimi":
         api_key = settings.kimi_api_key
         if not api_key:
@@ -238,24 +266,7 @@ async def _invoke_llm_text(
             return text
     except Exception as exc:
         logger.warning("Gemini specialist call (%s) fell back to deterministic report: %s", role_tag, exc)
-        err_str = str(exc)
-        if "402" in err_str or "RESOURCE_EXHAUSTED" in err_str:
-            domain_metrics["fallback_warning"] = (
-                "Google Gemini credits depleted (402 RESOURCE_EXHAUSTED). Operating in deterministic fallback mode."
-            )
-        elif "401" in err_str or "API_KEY_INVALID" in err_str:
-            domain_metrics["fallback_warning"] = (
-                "Google Gemini API key invalid or unauthorized. Operating in deterministic fallback mode."
-            )
-        elif "429" in err_str or "RATE_LIMIT" in err_str:
-            domain_metrics["fallback_warning"] = (
-                "Google Gemini rate limit exceeded (429). Operating in deterministic fallback mode."
-            )
-        else:
-            clean_err = err_str[:100].rstrip(".")
-            domain_metrics["fallback_warning"] = (
-                f"Google Gemini provider error: {clean_err}. Operating in deterministic fallback mode."
-            )
+        domain_metrics["fallback_warning"] = _classify_gemini_fallback_warning(str(exc))
 
     return _generate_deterministic_role_report(symbol, role_tag, provider, model, domain_metrics, past_outputs)
 
@@ -659,9 +670,13 @@ async def run_committee_orchestration(
     settings = get_settings()
     clean_symbol = symbol.upper().strip()
     clean_provider = provider.lower().strip() if provider else "gemini"
-    resolved_model = model or (
-        settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
-    )
+    if clean_provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
+        clean_provider = BASELINE_PROVIDER
+        resolved_model = BASELINE_MODEL
+    else:
+        resolved_model = model or (
+            settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
+        )
 
     tech_ctx = dict(technical_context)
     fund_ctx = dict(fundamental_context)
@@ -822,9 +837,13 @@ async def run_macro_workbench_orchestration(
     settings = get_settings()
     clean_symbol = (benchmark_symbol or "^SPX").upper().strip()
     clean_provider = provider.lower().strip() if provider else "gemini"
-    resolved_model = model or (
-        settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
-    )
+    if clean_provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
+        clean_provider = BASELINE_PROVIDER
+        resolved_model = BASELINE_MODEL
+    else:
+        resolved_model = model or (
+            settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
+        )
 
     base_metrics = {
         "benchmark_symbol": clean_symbol,
@@ -1247,16 +1266,23 @@ def resolve_latest_fallback_warning(db: Any, user_id: Optional[int] = None) -> O
     from backend.db.models import AgentAnalystOutput, AgentCommitteeRun
 
     latest_run = None
+    non_baseline_filter = (
+        AgentCommitteeRun.provider != BASELINE_PROVIDER,
+        AgentCommitteeRun.model != BASELINE_MODEL,
+    )
     if user_id is not None:
         latest_run = db.scalar(
             select(AgentCommitteeRun)
-            .where(AgentCommitteeRun.user_id == user_id)
+            .where(AgentCommitteeRun.user_id == user_id, *non_baseline_filter)
             .order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id))
             .limit(1)
         )
     if latest_run is None:
         latest_run = db.scalar(
-            select(AgentCommitteeRun).order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id)).limit(1)
+            select(AgentCommitteeRun)
+            .where(*non_baseline_filter)
+            .order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id))
+            .limit(1)
         )
     if latest_run is None:
         return None
@@ -1284,12 +1310,104 @@ def resolve_latest_fallback_warning(db: Any, user_id: Optional[int] = None) -> O
     return None
 
 
+PORTFOLIO_COMMENTARY_SYMBOL = "PORTFOLIO"
+
+_QUADRANT_TITLES: dict[str, str] = {
+    "technical": "Technical Posture",
+    "fundamental": "Fundamental Analysis",
+    "macro": "Macroeconomic Context",
+    "risk": "Risk Management",
+}
+
+
+def _synthesize_portfolio_commentary_with_gemini(
+    target_ccy: str,
+    target_date: str,
+    kpis: dict[str, float],
+    symbols: list[str],
+    analyst_insights: dict[str, str],
+    fallback_commentaries: dict[str, dict[str, str]],
+) -> tuple[Optional[dict[str, dict[str, str]]], Optional[str], str]:
+    """Invoke Google Gemini synchronously to synthesize 4-quadrant portfolio executive commentary."""
+    import json
+
+    settings = get_settings()
+    model = settings.gemini_default_model or "gemini-4-neon"
+    api_key = settings.gemini_api_key
+    if not api_key:
+        return None, "Gemini API key is not configured. Operating in deterministic fallback mode.", model
+
+    holdings_str = ", ".join(symbols) if symbols else "None"
+    insights_lines = "\n".join(f"- {role}: {text}" for role, text in analyst_insights.items()) or "- None available"
+    prompt = (
+        f"You are an institutional portfolio strategist. Generate a concise 4-quadrant executive commentary "
+        f"for the portfolio as of {target_date} in {target_ccy}.\n\n"
+        f"Portfolio Metrics ({target_ccy}):\n"
+        f"- Total Portfolio (Holdings Market Value): {kpis['total_portfolio']:,.2f}\n"
+        f"- Injected Capital: {kpis['capital']:,.2f} (Capitalization Ratio: {kpis['capital_pct']:.1f}%)\n"
+        f"- Margin Loan: {kpis['margin']:,.2f} (Margin Utilization: {kpis['margin_pct']:.2f}%)\n"
+        f"- Realized PnL: {kpis['realized_pnl']:+,.2f}\n"
+        f"- Unrealized PnL: {kpis['unrealized_pnl']:+,.2f}\n"
+        f"- Total PnL: {kpis['total_pnl']:+,.2f} ({kpis['total_pnl_pct']:+.2f}%)\n"
+        f"- Active Holdings: {holdings_str}\n\n"
+        f"Recent Analyst Committee Highlights:\n{insights_lines}\n\n"
+        f"Respond ONLY with valid JSON (no markdown commentary outside JSON) in this exact schema:\n"
+        f'{{"technical":{{"status":"Bullish|Neutral|Bearish","bullets":["...","..."]}},'
+        f'"fundamental":{{"status":"Favorable|Cautious|Weak","bullets":["...","..."]}},'
+        f'"macro":{{"status":"Stable|Caution|Elevated","bullets":["...","..."]}},'
+        f'"risk":{{"status":"Healthy|Moderate|Elevated","bullets":["...","..."]}}}}'
+    )
+
+    try:
+        response = _call_gemini_sync(api_key, model, [prompt], use_search_grounding=False)
+        raw_text = (getattr(response, "text", None) or "").strip()
+        if not raw_text:
+            raise ValueError("Empty response returned by Gemini.")
+
+        cleaned = raw_text
+        if "```" in cleaned:
+            fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
+            if fence_match:
+                cleaned = fence_match.group(1)
+        json_start = cleaned.find("{")
+        json_end = cleaned.rfind("}")
+        if json_start != -1 and json_end != -1 and json_end > json_start:
+            cleaned = cleaned[json_start : json_end + 1]
+
+        parsed = json.loads(cleaned)
+        if not isinstance(parsed, dict):
+            raise ValueError("Gemini commentary payload was not a JSON object.")
+
+        merged: dict[str, dict[str, str]] = {}
+        for key, title in _QUADRANT_TITLES.items():
+            q_data = parsed.get(key)
+            fb = fallback_commentaries[key]
+            if isinstance(q_data, dict):
+                status_val = str(q_data.get("status") or fb["status"]).strip()[:32]
+                bullets = q_data.get("bullets")
+                if isinstance(bullets, list) and any(str(b).strip() for b in bullets):
+                    content_val = "\n".join(f"- {str(b).strip().lstrip('- ')}" for b in bullets if str(b).strip())
+                elif isinstance(q_data.get("content"), str) and q_data["content"].strip():
+                    content_val = q_data["content"].strip()
+                else:
+                    content_val = fb["content"]
+                merged[key] = {"title": title, "status": status_val, "content": content_val}
+            else:
+                merged[key] = dict(fb)
+
+        return merged, None, model
+    except Exception as exc:
+        logger.warning("Gemini portfolio overview commentary fell back to deterministic rules: %s", exc)
+        return None, _classify_gemini_fallback_warning(str(exc)), model
+
+
 def generate_portfolio_overview_commentary(
     db: Any,
     user_id: int = 1,
     currency: Optional[str] = None,
     as_of_date: Optional[str] = None,
     force_refresh: bool = False,
+    invoke_llm: bool = False,
 ) -> dict[str, Any]:
     """Synthesize or retrieve cached 4-quadrant AI portfolio commentary (Epic 0.6).
 
@@ -1311,6 +1429,40 @@ def generate_portfolio_overview_commentary(
         cached_entry = dict(_portfolio_commentary_cache[cache_key])
         cached_entry["cached"] = True
         return cached_entry
+
+    if not force_refresh and not invoke_llm:
+        from backend.db.models import AgentCommitteeRun
+
+        persisted_run = db.scalar(
+            select(AgentCommitteeRun)
+            .where(
+                AgentCommitteeRun.user_id == user_id,
+                AgentCommitteeRun.symbol == PORTFOLIO_COMMENTARY_SYMBOL,
+            )
+            .order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id))
+            .limit(1)
+        )
+        if persisted_run and isinstance(persisted_run.vote_breakdown, dict):
+            vb = persisted_run.vote_breakdown
+            saved_commentaries = vb.get("commentaries")
+            if (
+                isinstance(saved_commentaries, dict)
+                and vb.get("currency") == target_ccy
+                and vb.get("as_of_date") == target_date
+                and all(k in saved_commentaries for k in _QUADRANT_TITLES)
+            ):
+                persisted_payload = {
+                    "cached": True,
+                    "lastUpdated": (
+                        persisted_run.created_at.isoformat()
+                        if persisted_run.created_at
+                        else datetime.now(timezone.utc).isoformat()
+                    ),
+                    "commentaries": saved_commentaries,
+                    "fallback_warning": resolve_latest_fallback_warning(db, user_id=user_id),
+                }
+                _portfolio_commentary_cache[cache_key] = persisted_payload
+                return persisted_payload
 
     # Retrieve portfolio KPIs and positions
     overview = get_portfolio_4chart_overview(
@@ -1434,34 +1586,95 @@ def generate_portfolio_overview_commentary(
         risk_bullets.append(f"Risk committee note — {analyst_insights['risk']}")
     risk_content = "\n".join(f"- {b}" for b in risk_bullets)
 
-    # Detect fallback warning strictly from the latest committee run (never stale older runs)
-    fallback_warning_msg = resolve_latest_fallback_warning(db, user_id=user_id)
+    deterministic_commentaries: dict[str, dict[str, str]] = {
+        "technical": {
+            "title": "Technical Posture",
+            "status": tech_status,
+            "content": tech_content,
+        },
+        "fundamental": {
+            "title": "Fundamental Analysis",
+            "status": fund_status,
+            "content": fund_content,
+        },
+        "macro": {
+            "title": "Macroeconomic Context",
+            "status": macro_status,
+            "content": macro_content,
+        },
+        "risk": {
+            "title": "Risk Management",
+            "status": risk_status,
+            "content": risk_content,
+        },
+    }
+
+    final_commentaries = deterministic_commentaries
+    fallback_warning_msg: Optional[str] = None
+
+    if invoke_llm:
+        live_commentaries, live_warning, resolved_model = _synthesize_portfolio_commentary_with_gemini(
+            target_ccy=target_ccy,
+            target_date=target_date,
+            kpis={
+                "total_portfolio": tot_val,
+                "capital": cap,
+                "capital_pct": cap_pct,
+                "margin": margin,
+                "margin_pct": margin_pct,
+                "realized_pnl": rpnl,
+                "unrealized_pnl": upnl,
+                "total_pnl": tot_pnl,
+                "total_pnl_pct": tot_pnl_pct,
+            },
+            symbols=symbols,
+            analyst_insights=analyst_insights,
+            fallback_commentaries=deterministic_commentaries,
+        )
+        if live_commentaries is not None:
+            final_commentaries = live_commentaries
+            fallback_warning_msg = None
+            try:
+                from backend.db.models import AgentCommitteeRun
+
+                tech_s = live_commentaries["technical"]["status"]
+                consensus = tech_s if tech_s in ("Bullish", "Bearish", "Neutral") else "Neutral"
+                summary_text = "\n".join(
+                    f"### {q['title']} ({q['status']})\n{q['content']}" for q in live_commentaries.values()
+                )
+                run_row = AgentCommitteeRun(
+                    user_id=user_id,
+                    symbol=PORTFOLIO_COMMENTARY_SYMBOL,
+                    provider="gemini",
+                    model=resolved_model,
+                    consensus_bias=consensus,
+                    consensus_confidence=80,
+                    executive_summary=summary_text,
+                    vote_breakdown={
+                        "currency": target_ccy,
+                        "as_of_date": target_date,
+                        "commentaries": live_commentaries,
+                    },
+                    created_at=datetime.now(timezone.utc),
+                )
+                db.add(run_row)
+                db.commit()
+            except Exception as persist_err:
+                logger.warning("Failed to persist live portfolio commentary run: %s", persist_err)
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+        else:
+            fallback_warning_msg = live_warning
+    else:
+        # Detect fallback warning strictly from the latest committee run (never stale older runs)
+        fallback_warning_msg = resolve_latest_fallback_warning(db, user_id=user_id)
 
     payload = {
         "cached": False,
         "lastUpdated": datetime.now(timezone.utc).isoformat(),
-        "commentaries": {
-            "technical": {
-                "title": "Technical Posture",
-                "status": tech_status,
-                "content": tech_content,
-            },
-            "fundamental": {
-                "title": "Fundamental Analysis",
-                "status": fund_status,
-                "content": fund_content,
-            },
-            "macro": {
-                "title": "Macroeconomic Context",
-                "status": macro_status,
-                "content": macro_content,
-            },
-            "risk": {
-                "title": "Risk Management",
-                "status": risk_status,
-                "content": risk_content,
-            },
-        },
+        "commentaries": final_commentaries,
         "fallback_warning": fallback_warning_msg,
     }
     _portfolio_commentary_cache[cache_key] = payload
@@ -1480,9 +1693,13 @@ async def run_sector_committee_orchestration(
     settings = get_settings()
     clean_symbol = (symbol or "XLK").upper().strip()
     clean_provider = provider.lower().strip() if provider else "gemini"
-    resolved_model = model or (
-        settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
-    )
+    if clean_provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
+        clean_provider = BASELINE_PROVIDER
+        resolved_model = BASELINE_MODEL
+    else:
+        resolved_model = model or (
+            settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
+        )
     sector_metrics = sector_metrics or {}
     news_items = news_items or []
     past_outputs = past_outputs or []
