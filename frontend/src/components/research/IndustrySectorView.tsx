@@ -15,7 +15,6 @@ import {
   Grid,
   Table as TableIcon,
   CheckCircle2,
-  Lock,
 } from 'lucide-react';
 import apiClient from '../../services/apiClient';
 import {
@@ -23,11 +22,19 @@ import {
   SectorCommitteeResponse,
   AgentAnalystOutputDTO,
   WatchlistDataResponse,
+  ModelOptionItem,
 } from '../../types/api';
-import { DisplayedScreenContext } from '../../design-system';
+import { DisplayedScreenContext, RichMarkdown } from '../../design-system';
 import SectorComparisonChart from './SectorComparisonChart';
 import ChartComparisonView from '../analyst/ChartComparisonView';
 import ProviderFallbackBanner from '../common/ProviderFallbackBanner';
+import {
+  GicsSectorTreemap,
+  GICS_SECTORS,
+  SECTOR_HORIZONS,
+  getHeatColorClass,
+  normalizeGicsSectors,
+} from './GicsSectorTreemap';
 
 export interface IndustrySectorViewProps {
   onReferenceInNote?: (output: AgentAnalystOutputDTO) => void;
@@ -35,44 +42,15 @@ export interface IndustrySectorViewProps {
   isSplitView?: boolean;
 }
 
-const GICS_SECTORS = [
-  { ticker: 'XLK', name: 'Technology', defaultWeight: 29.5 },
-  { ticker: 'XLF', name: 'Financials', defaultWeight: 13.2 },
-  { ticker: 'XLV', name: 'Health Care', defaultWeight: 12.4 },
-  { ticker: 'XLY', name: 'Consumer Discretionary', defaultWeight: 10.3 },
-  { ticker: 'XLC', name: 'Communication Services', defaultWeight: 9.1 },
-  { ticker: 'XLI', name: 'Industrials', defaultWeight: 8.7 },
-  { ticker: 'XLP', name: 'Consumer Staples', defaultWeight: 5.9 },
-  { ticker: 'XLE', name: 'Energy', defaultWeight: 3.8 },
-  { ticker: 'XLB', name: 'Materials', defaultWeight: 2.4 },
-  { ticker: 'XLU', name: 'Utilities', defaultWeight: 2.3 },
-  { ticker: 'XLRE', name: 'Real Estate', defaultWeight: 2.2 },
+const DEFAULT_SECTOR_MODELS: ModelOptionItem[] = [
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Default Committee Model)', provider: 'gemini', is_default: true },
+  { id: 'gemini-4-argon', label: 'Gemini 4 Argon', provider: 'gemini', is_default: false },
+  { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', provider: 'gemini', is_default: false },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', provider: 'gemini', is_default: false },
+  { id: 'kimi-k2-0711-preview', label: 'Moonshot Kimi K2', provider: 'kimi', is_default: false },
 ];
 
-/**
- * Maps performance percentage to an institutional heatmap color class.
- */
-function getHeatColorClass(val: number): { bg: string; text: string; border: string } {
-  if (val >= 2.0) {
-    return { bg: 'bg-emerald-700', text: 'text-white', border: 'border-emerald-800' };
-  }
-  if (val >= 1.0) {
-    return { bg: 'bg-emerald-600', text: 'text-white', border: 'border-emerald-700' };
-  }
-  if (val >= 0.2) {
-    return { bg: 'bg-emerald-500', text: 'text-white', border: 'border-emerald-600' };
-  }
-  if (val >= -0.2) {
-    return { bg: 'bg-slate-600', text: 'text-white', border: 'border-slate-700' };
-  }
-  if (val > -1.0) {
-    return { bg: 'bg-rose-500', text: 'text-white', border: 'border-rose-600' };
-  }
-  if (val > -2.0) {
-    return { bg: 'bg-rose-600', text: 'text-white', border: 'border-rose-700' };
-  }
-  return { bg: 'bg-rose-700', text: 'text-white', border: 'border-rose-800' };
-}
+const NEWS_PAGE_SIZE = 5;
 
 export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
   onReferenceInNote,
@@ -98,6 +76,9 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
   const [refreshingCommittee, setRefreshingCommittee] = useState<boolean>(false);
   const [activeRoleTab, setActiveRoleTab] = useState<string>('executive_summary');
   const [showFormulaModal, setShowFormulaModal] = useState<boolean>(false);
+  const [models, setModels] = useState<ModelOptionItem[]>(DEFAULT_SECTOR_MODELS);
+  const [selectedModel, setSelectedModel] = useState<string>('gemini-4-neon');
+  const [newsPage, setNewsPage] = useState<number>(1);
 
   // Charts & Technicals container state
   const [chartSubTab, setChartSubTab] = useState<'relative' | 'candlestick'>('relative');
@@ -106,7 +87,7 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
 
   // Measure container width via ResizeObserver
   useEffect(() => {
-    if (!containerRef.current) return;
+    if (!containerRef.current || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         setContainerWidth(entry.contentRect.width);
@@ -141,13 +122,35 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
     loadPerformance();
   }, [loadPerformance]);
 
+  useEffect(() => {
+    let mounted = true;
+    apiClient
+      .getCommitteeModels()
+      .then((list) => {
+        if (!mounted || !Array.isArray(list) || list.length === 0) return;
+        setModels(list);
+        const def = list.find((m) => m.is_default);
+        if (def) setSelectedModel(def.id);
+      })
+      .catch(() => {
+        // Keep default catalog when models endpoint is offline
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setNewsPage(1);
+  }, [selectedTicker]);
+
   // When matrix view is selected, fetch all horizons to display the full multi-horizon matrix
   useEffect(() => {
     if (heatmapViewType !== 'matrix') return;
     let mounted = true;
     setLoadingMatrix(true);
 
-    const horizons = ['1D', '1W', '1M', '3M', '6M', '1Y'];
+    const horizons = SECTOR_HORIZONS;
     Promise.all(horizons.map((hz) => apiClient.getSectorPerformance(hz)))
       .then((results) => {
         if (!mounted) return;
@@ -231,21 +234,26 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
     await loadChartData(selectedTicker, zoomStart, zoomEnd);
   };
 
-  // Check if AI Analysis has already been executed today (1-per-day rate limit)
+  // Per-sector 1/day live AI quota (08:00 SGT quantitative baseline and failed fallback runs never lock the button)
   const isRunToday = useMemo(() => {
-    if (committeeData?.daily_quota_reached) return true;
-    if (!committeeData?.created_at) return false;
-    const runDate = committeeData.created_at.slice(0, 10);
-    const todayDate = new Date().toISOString().slice(0, 10);
-    return runDate === todayDate;
+    return Boolean(committeeData?.daily_quota_reached);
   }, [committeeData]);
 
-  // Execute Cross-Sector Committee Run (enforcing 1 run/day limit)
+  const isBaselineRun = useMemo(() => {
+    return (
+      committeeData?.provider === 'deterministic' ||
+      committeeData?.model === 'quantitative-baseline'
+    );
+  }, [committeeData]);
+
+  // Execute discretionary AI Sector Committee Run with selected model
   const handleRefreshCommittee = async () => {
     if (isRunToday) return;
     setRefreshingCommittee(true);
     try {
-      const res = await apiClient.refreshSectorCommittee(selectedTicker, 'gemini', 'gemini-4-neon');
+      const chosenModel = models.find((m) => m.id === selectedModel);
+      const chosenProvider = chosenModel?.provider || (selectedModel.startsWith('kimi') ? 'kimi' : 'gemini');
+      const res = await apiClient.refreshSectorCommittee(selectedTicker, chosenProvider, selectedModel);
       setCommitteeData(res);
     } catch (err) {
       console.error('Failed to execute cross-sector committee:', err);
@@ -337,73 +345,10 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
   const benchmarkReturn = perfData?.benchmarkReturn ?? 0.0;
   const activeOutput = committeeData?.outputs.find((o) => o.role === activeRoleTab);
 
-  // Map of 4 RRG Quadrant priority sequence (Continuous Lifecycle Flow)
-  const QUADRANT_PRIORITY: Record<string, number> = {
-    Leading: 1,
-    Weakening: 2,
-    Improving: 3,
-    Lagging: 4,
-  };
-
   // Compile all 11 GICS sectors with live metrics or defaults
   const allSectors = useMemo(() => {
-    const sectorsMap: Record<string, any> = {};
-    (perfData?.sectors || []).forEach((s) => {
-      sectorsMap[s.ticker] = s;
-    });
-
-    return GICS_SECTORS.map((g) => {
-      return (
-        sectorsMap[g.ticker] || {
-          id: g.ticker,
-          ticker: g.ticker,
-          label: g.name,
-          value: 0.0,
-          weight: g.defaultWeight,
-          subtext: g.ticker,
-          relativeRotation: 'Leading',
-          rsScore: 1.0,
-          rsMomentum: 0.0,
-        }
-      );
-    });
+    return normalizeGicsSectors(perfData?.sectors || []);
   }, [perfData]);
-
-  // Sort sectors based on selected sort mode:
-  // 1. Quadrants (Default): Leading → Weakening → Improving → Lagging, then weight desc
-  // 2. Weight: S&P 500 Market Weight descending
-  // 3. Return: Horizon return descending
-  const sortedSectors = useMemo(() => {
-    const list = [...allSectors];
-    if (treemapSortBy === 'quadrant') {
-      list.sort((a, b) => {
-        const orderA = QUADRANT_PRIORITY[a.relativeRotation] ?? 5;
-        const orderB = QUADRANT_PRIORITY[b.relativeRotation] ?? 5;
-        if (orderA !== orderB) return orderA - orderB;
-        return b.weight - a.weight;
-      });
-    } else if (treemapSortBy === 'weight') {
-      list.sort((a, b) => b.weight - a.weight);
-    } else if (treemapSortBy === 'return') {
-      list.sort((a, b) => b.value - a.value);
-    }
-    return list;
-  }, [allSectors, treemapSortBy]);
-
-  // Dynamic Treemap row partitioning (3, 4, 4) with normalized row weight calculation
-  const treemapRows = useMemo(() => {
-    const row1 = sortedSectors.slice(0, 3);
-    const row2 = sortedSectors.slice(3, 7);
-    const row3 = sortedSectors.slice(7, 11);
-
-    const getRowWeight = (r: typeof row1) => r.reduce((sum, s) => sum + s.weight, 0);
-
-    return [
-      { rowId: 1, sectors: row1, totalWeight: getRowWeight(row1), minHeight: 'min-h-[115px]' },
-      { rowId: 2, sectors: row2, totalWeight: getRowWeight(row2), minHeight: 'min-h-[105px]' },
-      { rowId: 3, sectors: row3, totalWeight: getRowWeight(row3), minHeight: 'min-h-[95px]' },
-    ];
-  }, [sortedSectors]);
 
   // Count sectors in each RRG quadrant for market breadth
   const quadrantCounts = useMemo(() => {
@@ -415,6 +360,47 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
     });
     return counts;
   }, [allSectors]);
+
+  // Normalize specialist vote counts (supports numeric counts and role-keyed bias maps)
+  const voteCounts = useMemo(() => {
+    const vb = committeeData?.vote_breakdown;
+    if (
+      vb &&
+      typeof vb.bullish === 'number' &&
+      typeof vb.neutral === 'number' &&
+      typeof vb.bearish === 'number'
+    ) {
+      return { bullish: vb.bullish, neutral: vb.neutral, bearish: vb.bearish };
+    }
+    const biases: string[] = [];
+    if (vb) {
+      for (const [key, val] of Object.entries(vb)) {
+        if (!['bullish', 'neutral', 'bearish'].includes(key) && typeof val === 'string') {
+          biases.push(val.toLowerCase());
+        }
+      }
+    }
+    if (biases.length === 0 && committeeData?.outputs) {
+      for (const out of committeeData.outputs) {
+        if (out.role !== 'executive_summary' && out.directional_bias) {
+          biases.push(out.directional_bias.toLowerCase());
+        }
+      }
+    }
+    return {
+      bullish: biases.filter((b) => b === 'bullish').length,
+      neutral: biases.filter((b) => b === 'neutral').length,
+      bearish: biases.filter((b) => b === 'bearish').length,
+    };
+  }, [committeeData]);
+
+  const allNews = committeeData?.news_sources || [];
+  const totalNewsPages = Math.max(1, Math.ceil(allNews.length / NEWS_PAGE_SIZE));
+  const safeNewsPage = Math.min(newsPage, totalNewsPages);
+  const paginatedNews = useMemo(() => {
+    const start = (safeNewsPage - 1) * NEWS_PAGE_SIZE;
+    return allNews.slice(start, start + NEWS_PAGE_SIZE);
+  }, [allNews, safeNewsPage]);
 
   return (
     <div ref={containerRef} className="space-y-5">
@@ -466,27 +452,43 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
             </button>
           </div>
 
-          {/* AI Analysis Button with 1-Run-Per-Day Rate Limiting */}
-          {isRunToday ? (
-            <div
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 border border-slate-300 rounded-lg text-xs font-semibold text-slate-600 shadow-2xs select-none"
-              title={`Daily limit reached (1 analysis per day). Cross-sector run #${committeeData?.run_id || 1} completed today.`}
-            >
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Analyzed Today (1/day)</span>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleRefreshCommittee}
+          {/* Discretionary Model Selector + Per-Sector AI Analysis Button */}
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Agent Model"
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
               disabled={refreshingCommittee}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer shadow-xs"
-              title="Execute Cross-Sector 4-Analyst Committee Analysis (Limit: 1 per day)"
+              className="bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer disabled:opacity-60"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshingCommittee ? 'animate-spin' : ''}`} />
-              {refreshingCommittee ? 'Analyzing All Sectors...' : 'AI Analysis (1/day)'}
-            </button>
-          )}
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id} ({m.provider})
+                </option>
+              ))}
+            </select>
+
+            {isRunToday ? (
+              <div
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 border border-slate-300 rounded-lg text-xs font-semibold text-slate-600 shadow-2xs select-none"
+                title={`Daily live AI limit reached for ${selectedTicker} (1 live run per sector per day). Run #${committeeData?.run_id || 1} completed today.`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Analyzed Today (1/day)</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleRefreshCommittee}
+                disabled={refreshingCommittee}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer shadow-xs"
+                title={`Run live 4-Analyst AI Committee for ${selectedTicker} using ${selectedModel} (1 live run per sector per day)`}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingCommittee ? 'animate-spin' : ''}`} />
+                {refreshingCommittee ? `Analyzing ${selectedTicker}...` : 'AI Analysis (1/day)'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -566,7 +568,7 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
                 {/* Horizon Switcher (Active for Treemap View) */}
                 {heatmapViewType === 'treemap' && (
                   <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs">
-                    {['1D', '1W', '1M', '3M', '6M', '1Y'].map((h) => (
+                    {SECTOR_HORIZONS.map((h) => (
                       <button
                         key={h}
                         type="button"
@@ -733,55 +735,14 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
               </div>
             )}
 
-            {/* REAL FINANCIAL HEATMAP: Treemap View (Finviz Style with Quadrant Sorting) */}
+            {/* REAL FINANCIAL HEATMAP: Shared GicsSectorTreemap */}
             {heatmapViewType === 'treemap' && (
-              <div className="space-y-2 select-none">
-                {treemapRows.map((row) => (
-                  <div key={row.rowId} className={`flex gap-2 ${row.minHeight}`}>
-                    {row.sectors.map((sec) => {
-                      const heat = getHeatColorClass(sec.value);
-                      const isSelected = sec.ticker === selectedTicker;
-                      const pct = Math.max(8, Math.round((sec.weight / (row.totalWeight || 1)) * 100));
-                      return (
-                        <div
-                          key={sec.ticker}
-                          onClick={() => setSelectedTicker(sec.ticker)}
-                          style={{ flexBasis: `${pct}%`, flexGrow: sec.weight }}
-                          className={`p-2.5 rounded-lg flex flex-col justify-between cursor-pointer transition-all ${heat.bg} ${heat.text} ${
-                            isSelected ? 'ring-4 ring-blue-600 shadow-md scale-[1.01] z-10' : 'hover:opacity-95'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-1">
-                            <div className="min-w-0">
-                              <span className="font-extrabold text-sm sm:text-base tracking-tight">{sec.ticker}</span>
-                              <div className="text-[10px] sm:text-[11px] opacity-90 truncate max-w-[120px] font-medium">{sec.label}</div>
-                            </div>
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[8px] sm:text-[9px] font-mono font-bold uppercase tracking-wider shrink-0 ${
-                                sec.relativeRotation === 'Leading'
-                                  ? 'bg-emerald-950/40 text-emerald-100 border border-emerald-400/30'
-                                  : sec.relativeRotation === 'Weakening'
-                                  ? 'bg-amber-950/40 text-amber-100 border border-amber-400/30'
-                                  : sec.relativeRotation === 'Improving'
-                                  ? 'bg-blue-950/40 text-blue-100 border border-blue-400/30'
-                                  : 'bg-rose-950/40 text-rose-100 border border-rose-400/30'
-                              }`}
-                            >
-                              {sec.relativeRotation}
-                            </span>
-                          </div>
-                          <div className="flex items-end justify-between font-mono mt-2">
-                            <span className="text-base sm:text-lg font-black">
-                              {sec.value >= 0 ? '+' : ''}{sec.value.toFixed(2)}%
-                            </span>
-                            <span className="text-[10px] sm:text-xs opacity-85 font-medium">{sec.weight.toFixed(1)}% wt</span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
-              </div>
+              <GicsSectorTreemap
+                sectors={perfData?.sectors || []}
+                sortBy={treemapSortBy}
+                selectedTicker={selectedTicker}
+                onSelectTicker={setSelectedTicker}
+              />
             )}
 
             {/* REAL FINANCIAL HEATMAP: Matrix View (Bloomberg Cross-Horizon Heatmap) */}
@@ -824,7 +785,7 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
                             {s.defaultWeight.toFixed(1)}%
                           </td>
 
-                          {['1D', '1W', '1M', '3M', '6M', '1Y'].map((hz) => {
+                          {SECTOR_HORIZONS.map((hz) => {
                             const val = sectorRetMap[hz] ?? (hz === horizon ? perfSector?.value ?? 0 : 0);
                             const heat = getHeatColorClass(val);
                             return (
@@ -926,7 +887,7 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
             {/* Committee Header with <Date> Stepper */}
             <div className="p-4 bg-slate-50 border-b border-slate-200 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-bold text-sm text-slate-900">
                     Sector Committee Synthesis — {selectedTicker}
                   </span>
@@ -941,21 +902,34 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
                   >
                     {committeeData?.consensus_bias || 'Neutral'}
                   </span>
+                  {isBaselineRun ? (
+                    <span
+                      data-testid="sector-baseline-badge"
+                      className="px-2 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600 border border-slate-200"
+                      title="Scheduled 08:00 SGT quantitative baseline. Click AI Analysis above to run an adhoc LLM analysis."
+                    >
+                      Quantitative Baseline
+                    </span>
+                  ) : committeeData?.model ? (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-blue-50 text-blue-700 border border-blue-200">
+                      {committeeData.model}
+                    </span>
+                  ) : null}
                 </div>
 
                 {/* Vote Breakdown Pill */}
-                {committeeData?.vote_breakdown && (
-                  <div className="flex items-center gap-2 text-xs font-mono">
+                {committeeData && (
+                  <div className="flex items-center gap-2 text-xs font-mono" data-testid="sector-vote-breakdown">
                     <span className="text-emerald-700 font-bold">
-                      Bullish: {committeeData.vote_breakdown.bullish ?? 0}
+                      Bullish: {voteCounts.bullish}
                     </span>
                     <span className="text-slate-400">/</span>
                     <span className="text-slate-600 font-bold">
-                      Neutral: {committeeData.vote_breakdown.neutral ?? 0}
+                      Neutral: {voteCounts.neutral}
                     </span>
                     <span className="text-slate-400">/</span>
                     <span className="text-rose-700 font-bold">
-                      Bearish: {committeeData.vote_breakdown.bearish ?? 0}
+                      Bearish: {voteCounts.bearish}
                     </span>
                   </div>
                 )}
@@ -1047,9 +1021,9 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
                 <div className="py-12 text-center text-slate-400">Loading specialist deliberations...</div>
               ) : activeRoleTab === 'executive_summary' ? (
                 <div className="space-y-4">
-                  <div className="prose prose-xs max-w-none text-slate-800 whitespace-pre-line font-sans">
-                    {committeeData?.executive_summary || 'No executive summary available for this sector run.'}
-                  </div>
+                  <RichMarkdown
+                    content={committeeData?.executive_summary || 'No executive summary available for this sector run.'}
+                  />
                 </div>
               ) : activeOutput ? (
                 <div className="space-y-3.5">
@@ -1069,9 +1043,7 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
                       {activeOutput.directional_bias} ({activeOutput.confidence_score}%)
                     </span>
                   </div>
-                  <div className="prose prose-xs max-w-none text-slate-800 whitespace-pre-line leading-relaxed font-sans">
-                    {activeOutput.report_content}
-                  </div>
+                  <RichMarkdown content={activeOutput.report_content} />
                 </div>
               ) : (
                 <div className="py-10 text-center text-slate-400 italic">
@@ -1111,29 +1083,62 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
 
             {loadingCommittee ? (
               <div className="py-6 text-center text-xs text-slate-400">Loading sector intelligence...</div>
-            ) : committeeData?.news_sources && committeeData.news_sources.length > 0 ? (
-              <div className="space-y-2.5">
-                {committeeData.news_sources.map((news, idx) => (
-                  <a
-                    key={idx}
-                    href={news.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="block p-2.5 rounded-lg border border-slate-100 hover:border-blue-200 hover:bg-blue-50/40 transition-colors group"
+            ) : paginatedNews.length > 0 ? (
+              <div className="space-y-3">
+                <div className="space-y-2.5">
+                  {paginatedNews.map((news, idx) => (
+                    <a
+                      key={`${safeNewsPage}-${idx}-${news.url}`}
+                      href={news.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block p-2.5 rounded-lg border border-slate-100 hover:border-blue-200 hover:bg-blue-50/40 transition-colors group"
+                    >
+                      <div className="text-xs font-semibold text-slate-800 group-hover:text-blue-700 line-clamp-2 leading-snug">
+                        {news.title}
+                      </div>
+                      <div className="flex items-center justify-between mt-1.5 text-[10px] text-slate-400">
+                        <span>{news.publisher}</span>
+                        <span className="flex items-center gap-1 font-mono">
+                          <Clock className="w-3 h-3" />
+                          {news.published_at ? news.published_at.slice(0, 16) : 'Recent'}
+                          <ExternalLink className="w-2.5 h-2.5 ml-0.5 opacity-60" />
+                        </span>
+                      </div>
+                    </a>
+                  ))}
+                </div>
+
+                {totalNewsPages > 1 && (
+                  <div
+                    data-testid="sector-news-pagination"
+                    className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs"
                   >
-                    <div className="text-xs font-semibold text-slate-800 group-hover:text-blue-700 line-clamp-2 leading-snug">
-                      {news.title}
+                    <span className="text-[11px] font-mono text-slate-500">
+                      Page {safeNewsPage} of {totalNewsPages} • {allNews.length} articles
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setNewsPage((prev) => Math.max(1, prev - 1))}
+                        disabled={safeNewsPage <= 1}
+                        className="flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        Prev
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewsPage((prev) => Math.min(totalNewsPages, prev + 1))}
+                        disabled={safeNewsPage >= totalNewsPages}
+                        className="flex items-center gap-1 px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        Next
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    <div className="flex items-center justify-between mt-1.5 text-[10px] text-slate-400">
-                      <span>{news.publisher}</span>
-                      <span className="flex items-center gap-1 font-mono">
-                        <Clock className="w-3 h-3" />
-                        {news.published_at ? news.published_at.slice(0, 16) : 'Recent'}
-                        <ExternalLink className="w-2.5 h-2.5 ml-0.5 opacity-60" />
-                      </span>
-                    </div>
-                  </a>
-                ))}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="py-6 text-center text-xs text-slate-400 italic">

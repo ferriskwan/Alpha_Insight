@@ -674,8 +674,11 @@ def build_sector_committee_context(
         "all_sectors": all_sectors_metrics,
     }
 
-    # 2. Fetch top 5 headlines from Yahoo Finance RSS
-    news_items = fetch_sector_rss_news(clean_sym, limit=5)
+    # 2. Fetch concise headlines for LLM prompt context
+    from backend.config import get_settings
+
+    settings = get_settings()
+    news_items = fetch_sector_rss_news(clean_sym, limit=settings.sector_news_prompt_limit)
 
     # 3. Retrieve past committee runs for historical memory
     past_rows = list(
@@ -695,6 +698,93 @@ def build_sector_committee_context(
         "news_items": news_items,
         "past_outputs": past_outputs,
     }
+
+
+def is_baseline_committee_run(run_row: Optional[AgentCommitteeRun]) -> bool:
+    """Return True when a committee run is an intentional deterministic baseline (not an LLM run)."""
+    if run_row is None:
+        return False
+    from backend.services.agent_orchestrator import BASELINE_MODEL, BASELINE_PROVIDER
+
+    return run_row.provider == BASELINE_PROVIDER or run_row.model == BASELINE_MODEL
+
+
+def extract_run_fallback_warning(
+    run_row: Optional[AgentCommitteeRun],
+    output_rows: list[AgentAnalystOutput],
+) -> Optional[str]:
+    """Return fallback_warning for a failed LLM run, or None for clean LLM / intentional baseline runs."""
+    if run_row is None or is_baseline_committee_run(run_row):
+        return None
+    for out in output_rows:
+        metrics = out.structured_metrics or {}
+        if metrics.get("fallback_warning"):
+            return str(metrics["fallback_warning"])
+    if (
+        run_row.model == "fallback"
+        or run_row.provider == "fallback"
+        or (run_row.executive_summary and "Deterministic fallback" in run_row.executive_summary)
+        or any(out.markdown_output and "Deterministic fallback" in out.markdown_output for out in output_rows)
+    ):
+        return "AI provider was unavailable during this committee run. Operating in deterministic fallback mode."
+    return None
+
+
+def normalize_vote_breakdown(
+    vote_breakdown: Optional[dict[str, Any]],
+    output_rows: list[AgentAnalystOutput],
+) -> dict[str, Any]:
+    """Ensure vote_breakdown contains numeric bullish/neutral/bearish counts alongside per-role entries."""
+    normalized: dict[str, Any] = dict(vote_breakdown or {})
+    if all(isinstance(normalized.get(k), int) for k in ("bullish", "neutral", "bearish")):
+        return normalized
+
+    role_values: list[str] = []
+    for key, val in normalized.items():
+        if key not in ("bullish", "neutral", "bearish") and isinstance(val, str):
+            role_values.append(val.strip().lower())
+    if not role_values and output_rows:
+        for out in output_rows:
+            if out.analyst_role != "executive_summary" and out.directional_bias:
+                role_values.append(out.directional_bias.strip().lower())
+
+    normalized["bullish"] = sum(1 for v in role_values if v == "bullish")
+    normalized["neutral"] = sum(1 for v in role_values if v == "neutral")
+    normalized["bearish"] = sum(1 for v in role_values if v == "bearish")
+    return normalized
+
+
+def find_today_live_sector_run(db: Session, symbol: str) -> Optional[AgentCommitteeRun]:
+    """Return today's latest live (non-baseline, non-fallback) committee run for a specific sector symbol."""
+    clean_sym = (symbol or "XLK").strip().upper()
+    today_start_utc = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_start_naive = today_start_utc.replace(tzinfo=None)
+
+    candidate_runs = list(
+        db.scalars(
+            select(AgentCommitteeRun)
+            .where(AgentCommitteeRun.symbol == clean_sym)
+            .order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id))
+            .limit(10)
+        ).all()
+    )
+    for run in candidate_runs:
+        if not run.created_at:
+            continue
+        is_today = (
+            run.created_at >= today_start_utc
+            if run.created_at.tzinfo is not None
+            else run.created_at >= today_start_naive
+        )
+        if not is_today:
+            break
+        if is_baseline_committee_run(run):
+            continue
+        out_rows = list(db.scalars(select(AgentAnalystOutput).where(AgentAnalystOutput.run_id == run.id)).all())
+        if extract_run_fallback_warning(run, out_rows) is not None:
+            continue
+        return run
+    return None
 
 
 def get_latest_sector_committee_payload(
@@ -721,6 +811,7 @@ def get_latest_sector_committee_payload(
             .limit(1)
         )
 
+    out_rows: list[AgentAnalystOutput] = []
     outputs: list[dict[str, Any]] = []
     if target_run:
         out_rows = list(
@@ -751,22 +842,20 @@ def get_latest_sector_committee_payload(
         for r in history_rows
     ]
 
+    from backend.config import get_settings
     from backend.services.rss_service import fetch_sector_rss_news
 
-    news_items = fetch_sector_rss_news(clean_sym, limit=5)
+    settings = get_settings()
+    news_items = fetch_sector_rss_news(clean_sym, limit=settings.sector_news_feed_limit)
 
-    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    has_run_today = bool(
-        target_run
-        and target_run.created_at
-        and (
-            (target_run.created_at.tzinfo and target_run.created_at >= today_start)
-            or (not target_run.created_at.tzinfo and target_run.created_at >= today_start.replace(tzinfo=None))
-        )
-    )
+    live_run_today = find_today_live_sector_run(db, clean_sym)
+    has_run_today = live_run_today is not None
+    fallback_warning = extract_run_fallback_warning(target_run, out_rows)
+    vote_breakdown = normalize_vote_breakdown(target_run.vote_breakdown if target_run else {}, out_rows)
 
     return {
         "daily_quota_reached": has_run_today,
+        "fallback_warning": fallback_warning,
         "run": (
             {
                 "id": target_run.id,
@@ -783,11 +872,11 @@ def get_latest_sector_committee_payload(
         "symbol": clean_sym,
         "sector_name": sector_name,
         "provider": target_run.provider if target_run else "gemini",
-        "model": target_run.model if target_run else "gemini-2.5-flash",
+        "model": target_run.model if target_run else settings.gemini_default_model,
         "consensus_bias": target_run.consensus_bias if target_run else "Neutral",
         "consensus_confidence": target_run.consensus_confidence if target_run else 50,
         "executive_summary": target_run.executive_summary if target_run else "",
-        "vote_breakdown": target_run.vote_breakdown if target_run else {},
+        "vote_breakdown": vote_breakdown,
         "outputs": outputs,
         "history": history,
         "news_sources": news_items,

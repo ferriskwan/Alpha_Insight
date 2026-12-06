@@ -103,8 +103,8 @@ class TestPortfolioOverviewEpic06:
         # 3. Chart 1 series (PCM)
         pcm = res["chart1_portfolio_capital_margin"]
         assert len(pcm) >= 2
-        assert pcm[0]["portfolioSize"] == 100000.0
-        assert pcm[-1]["portfolioSize"] == 212772.0
+        assert pcm[0]["portfolioSize"] == 90000.0
+        assert pcm[-1]["portfolioSize"] == 135272.0
 
         # 4. Chart 2 series (Attribution)
         pnl_bd = res["chart2_pnl_breakdown"]

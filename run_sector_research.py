@@ -41,15 +41,19 @@ async def _process_sector(db: Session | Any, symbol: str, user_id: int = 1) -> N
         build_sector_committee_context,
         create_committee_run_with_outputs,
     )
-    from backend.services.agent_orchestrator import run_sector_committee_orchestration
+    from backend.services.agent_orchestrator import (
+        BASELINE_MODEL,
+        BASELINE_PROVIDER,
+        run_sector_committee_orchestration,
+    )
 
     logger.info("[run_sector_research]: Building context for %s", symbol)
     ctx = build_sector_committee_context(db=db, symbol=symbol, user_id=user_id)
-    logger.info("[run_sector_research]: Running sector committee orchestration for %s", symbol)
+    logger.info("[run_sector_research]: Running deterministic quantitative baseline for %s", symbol)
     orch_res = await run_sector_committee_orchestration(
         symbol=symbol,
-        provider="gemini",
-        model=None,
+        provider=BASELINE_PROVIDER,
+        model=BASELINE_MODEL,
         sector_metrics=ctx["sector_metrics"],
         news_items=ctx["news_items"],
         past_outputs=ctx["past_outputs"],

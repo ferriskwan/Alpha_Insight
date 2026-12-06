@@ -83,6 +83,22 @@ class Settings(BaseSettings):
         default=3,
         alias="DEFAULT_COMMITTEE_LOOKBACK_RUNS",
     )
+    sector_news_feed_limit: int = Field(
+        default=25,
+        alias="SECTOR_NEWS_FEED_LIMIT",
+    )
+    sector_news_prompt_limit: int = Field(
+        default=5,
+        alias="SECTOR_NEWS_PROMPT_LIMIT",
+    )
+    default_fx_rate_usd_sgd: float = Field(
+        default=1.34,
+        alias="DEFAULT_FX_RATE_USD_SGD",
+    )
+    default_fx_rate_usd_hkd: float = Field(
+        default=7.78,
+        alias="DEFAULT_FX_RATE_USD_HKD",
+    )
 
     # Batch Calculation & Margin Interest Fallback Constants (No Magic Numbers)
     default_margin_rate_usd: float = Field(

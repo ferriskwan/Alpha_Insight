@@ -575,6 +575,7 @@ def get_portfolio_dashboard(
     for d_str in sorted(by_date.keys()):
         day_rows = by_date[d_str]
         day_eq = 0.0
+        day_mkt = 0.0
         day_cap = 0.0
         day_pnl = 0.0
         day_r_pnl = 0.0
@@ -584,6 +585,7 @@ def get_portfolio_dashboard(
         for s in day_rows:
             s_ccy = (s.currency or "USD").upper()
             day_eq += _convert_amount(_clean_float(s.total_asset_value), s_ccy, target_ccy, fx_rates)
+            day_mkt += _convert_amount(_clean_float(s.position_market_value), s_ccy, target_ccy, fx_rates)
             day_cap += _convert_amount(_clean_float(s.total_capital), s_ccy, target_ccy, fx_rates)
             day_pnl += _convert_amount(_clean_float(s.total_pnl), s_ccy, target_ccy, fx_rates)
             day_r_pnl += _convert_amount(_clean_float(s.realized_pnl), s_ccy, target_ccy, fx_rates)
@@ -595,6 +597,7 @@ def get_portfolio_dashboard(
             {
                 "date": d_str,
                 "totalEquity": _clean_float(day_eq),
+                "positionMarketValue": _clean_float(day_mkt),
                 "totalCapital": _clean_float(day_cap),
                 "totalAssetValue": _clean_float(day_eq),
                 "marginLoan": _clean_float(day_loan),
@@ -906,23 +909,24 @@ def get_portfolio_4chart_overview(
     # Drop weekends (Saturday = 5, Sunday = 6) from charts
     perf_series = [p for p in perf_series if datetime.fromisoformat(p["date"]).date().weekday() < 5]
 
-    # Chart 1 (Epic 0.6): Portfolio Size, Capital, and Margin over time
+    # Chart 1 (Epic 0.6 / 1.1.2): Portfolio Size (holdings market value), Capital, and Margin over time
     chart1_pcm: list[dict[str, Any]] = []
-    base_eq = perf_series[0]["totalEquity"] if perf_series and perf_series[0]["totalEquity"] > 0 else 1.0
+    first_port_val = perf_series[0].get("positionMarketValue", perf_series[0]["totalEquity"]) if perf_series else 0.0
+    base_port = first_port_val if first_port_val > 0 else 1.0
     base_cap = perf_series[0]["totalCapital"] if perf_series and perf_series[0]["totalCapital"] > 0 else 1.0
     base_loan = (
         perf_series[0].get("marginLoan", 0.0) if perf_series and perf_series[0].get("marginLoan", 0.0) > 0 else 1.0
     )
 
     for pt in perf_series:
-        eq = pt["totalEquity"]
+        port_val = pt["positionMarketValue"] if "positionMarketValue" in pt else pt["totalEquity"]
         cap = pt["totalCapital"]
         loan = pt.get("marginLoan", 0.0)
         chart1_pcm.append(
             {
                 "date": pt["date"],
-                "portfolioSize": round(eq, 2),
-                "portfolioSizePct": round(((eq - base_eq) / base_eq * 100.0) if base_eq > 0 else 0.0, 2),
+                "portfolioSize": round(port_val, 2),
+                "portfolioSizePct": round(((port_val - base_port) / base_port * 100.0) if base_port > 0 else 0.0, 2),
                 "capital": round(cap, 2),
                 "capitalPct": round(((cap - base_cap) / base_cap * 100.0) if base_cap > 0 else 0.0, 2),
                 "margin": round(loan, 2),

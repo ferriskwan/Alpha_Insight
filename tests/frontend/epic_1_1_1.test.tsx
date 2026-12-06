@@ -275,9 +275,9 @@ describe('Epic 1.1.1: Frontend Suite', () => {
 
       expect(await screen.findByText('GICS Sector Performance Heatmap')).toBeInTheDocument();
 
-      // Ensure dropdowns are removed
+      // Redundant Sector dropdown stays removed; Agent Model dropdown is present for discretionary AI runs (Epic 1.1.2)
       expect(screen.queryByRole('combobox', { name: /Sector/i })).not.toBeInTheDocument();
-      expect(screen.queryByRole('combobox', { name: /Agent Model/i })).not.toBeInTheDocument();
+      expect(screen.getByRole('combobox', { name: /Agent Model/i })).toBeInTheDocument();
     });
 
     it('renders true financial heatmap with weighted treemap tiles, heat colors, and matrix view switcher', async () => {

@@ -201,12 +201,21 @@ def upsert_tick_data(
 
 def get_latest_fx_rates(db: Session, base_currency: str = "USD") -> dict[str, float]:
     """Retrieve the most recent exchange rate for each currency relative to base_currency."""
-    rates = {base_currency: 1.0}
-    stmt = select(ExchangeRate).where(ExchangeRate.base_currency == base_currency).order_by(desc(ExchangeRate.date))
+    from backend.config import get_settings
+
+    base_upper = (base_currency or "USD").upper()
+    rates: dict[str, float] = {base_upper: 1.0}
+    stmt = select(ExchangeRate).where(ExchangeRate.base_currency == base_upper).order_by(desc(ExchangeRate.date))
     all_rates = db.scalars(stmt).all()
     for r in all_rates:
-        if r.currency not in rates:
-            rates[r.currency] = float(r.rate)
+        cur_upper = (r.currency or "").strip().upper()
+        if cur_upper and cur_upper not in rates and r.rate is not None and float(r.rate) > 0:
+            rates[cur_upper] = float(r.rate)
+
+    if base_upper == "USD":
+        settings = get_settings()
+        rates.setdefault("SGD", float(settings.default_fx_rate_usd_sgd))
+        rates.setdefault("HKD", float(settings.default_fx_rate_usd_hkd))
     return rates
 
 

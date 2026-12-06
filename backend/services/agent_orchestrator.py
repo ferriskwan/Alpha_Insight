@@ -39,6 +39,30 @@ from backend.services.prompt_builder import (
 
 logger = logging.getLogger(__name__)
 
+BASELINE_PROVIDER = "deterministic"
+BASELINE_MODEL = "quantitative-baseline"
+
+
+def _classify_gemini_fallback_warning(err_str: str) -> str:
+    """Classify a Gemini exception string into an accurate user-facing fallback warning."""
+    err_lower = err_str.lower()
+    if "spending cap" in err_lower or "spend cap" in err_lower:
+        return (
+            "Google Gemini monthly spending cap reached (429 RESOURCE_EXHAUSTED). "
+            "Adjust your project spend cap in AI Studio. Operating in deterministic fallback mode."
+        )
+    if "402" in err_str or "prepayment credits" in err_lower or "credits are depleted" in err_lower:
+        return "Google Gemini credits depleted (402 RESOURCE_EXHAUSTED). Operating in deterministic fallback mode."
+    if "401" in err_str or "API_KEY_INVALID" in err_str:
+        return "Google Gemini API key invalid or unauthorized. Operating in deterministic fallback mode."
+    if "429" in err_str or "RATE_LIMIT" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+        return (
+            "Google Gemini rate limit or quota exceeded (429 RESOURCE_EXHAUSTED). "
+            "Operating in deterministic fallback mode."
+        )
+    clean_err = err_str[:100].rstrip(".")
+    return f"Google Gemini provider error: {clean_err}. Operating in deterministic fallback mode."
+
 
 def get_supported_models() -> list[ModelOptionItem]:
     """Return available AI models with gemini-4-neon as default."""
@@ -188,6 +212,10 @@ async def _invoke_llm_text(
 ) -> str:
     """Invoke Gemini or Kimi for a specialist prompt and fall back deterministically if offline."""
     settings = get_settings()
+    if provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
+        return _generate_deterministic_role_report(
+            symbol, role_tag, BASELINE_PROVIDER, BASELINE_MODEL, domain_metrics, past_outputs
+        )
     if provider == "kimi":
         api_key = settings.kimi_api_key
         if not api_key:
@@ -238,24 +266,7 @@ async def _invoke_llm_text(
             return text
     except Exception as exc:
         logger.warning("Gemini specialist call (%s) fell back to deterministic report: %s", role_tag, exc)
-        err_str = str(exc)
-        if "402" in err_str or "RESOURCE_EXHAUSTED" in err_str:
-            domain_metrics["fallback_warning"] = (
-                "Google Gemini credits depleted (402 RESOURCE_EXHAUSTED). Operating in deterministic fallback mode."
-            )
-        elif "401" in err_str or "API_KEY_INVALID" in err_str:
-            domain_metrics["fallback_warning"] = (
-                "Google Gemini API key invalid or unauthorized. Operating in deterministic fallback mode."
-            )
-        elif "429" in err_str or "RATE_LIMIT" in err_str:
-            domain_metrics["fallback_warning"] = (
-                "Google Gemini rate limit exceeded (429). Operating in deterministic fallback mode."
-            )
-        else:
-            clean_err = err_str[:100].rstrip(".")
-            domain_metrics["fallback_warning"] = (
-                f"Google Gemini provider error: {clean_err}. Operating in deterministic fallback mode."
-            )
+        domain_metrics["fallback_warning"] = _classify_gemini_fallback_warning(str(exc))
 
     return _generate_deterministic_role_report(symbol, role_tag, provider, model, domain_metrics, past_outputs)
 
@@ -659,9 +670,13 @@ async def run_committee_orchestration(
     settings = get_settings()
     clean_symbol = symbol.upper().strip()
     clean_provider = provider.lower().strip() if provider else "gemini"
-    resolved_model = model or (
-        settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
-    )
+    if clean_provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
+        clean_provider = BASELINE_PROVIDER
+        resolved_model = BASELINE_MODEL
+    else:
+        resolved_model = model or (
+            settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
+        )
 
     tech_ctx = dict(technical_context)
     fund_ctx = dict(fundamental_context)
@@ -822,9 +837,13 @@ async def run_macro_workbench_orchestration(
     settings = get_settings()
     clean_symbol = (benchmark_symbol or "^SPX").upper().strip()
     clean_provider = provider.lower().strip() if provider else "gemini"
-    resolved_model = model or (
-        settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
-    )
+    if clean_provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
+        clean_provider = BASELINE_PROVIDER
+        resolved_model = BASELINE_MODEL
+    else:
+        resolved_model = model or (
+            settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
+        )
 
     base_metrics = {
         "benchmark_symbol": clean_symbol,
@@ -1247,16 +1266,23 @@ def resolve_latest_fallback_warning(db: Any, user_id: Optional[int] = None) -> O
     from backend.db.models import AgentAnalystOutput, AgentCommitteeRun
 
     latest_run = None
+    non_baseline_filter = (
+        AgentCommitteeRun.provider != BASELINE_PROVIDER,
+        AgentCommitteeRun.model != BASELINE_MODEL,
+    )
     if user_id is not None:
         latest_run = db.scalar(
             select(AgentCommitteeRun)
-            .where(AgentCommitteeRun.user_id == user_id)
+            .where(AgentCommitteeRun.user_id == user_id, *non_baseline_filter)
             .order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id))
             .limit(1)
         )
     if latest_run is None:
         latest_run = db.scalar(
-            select(AgentCommitteeRun).order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id)).limit(1)
+            select(AgentCommitteeRun)
+            .where(*non_baseline_filter)
+            .order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id))
+            .limit(1)
         )
     if latest_run is None:
         return None
@@ -1480,9 +1506,13 @@ async def run_sector_committee_orchestration(
     settings = get_settings()
     clean_symbol = (symbol or "XLK").upper().strip()
     clean_provider = provider.lower().strip() if provider else "gemini"
-    resolved_model = model or (
-        settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
-    )
+    if clean_provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
+        clean_provider = BASELINE_PROVIDER
+        resolved_model = BASELINE_MODEL
+    else:
+        resolved_model = model or (
+            settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
+        )
     sector_metrics = sector_metrics or {}
     news_items = news_items or []
     past_outputs = past_outputs or []
