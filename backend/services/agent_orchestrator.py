@@ -1310,12 +1310,104 @@ def resolve_latest_fallback_warning(db: Any, user_id: Optional[int] = None) -> O
     return None
 
 
+PORTFOLIO_COMMENTARY_SYMBOL = "PORTFOLIO"
+
+_QUADRANT_TITLES: dict[str, str] = {
+    "technical": "Technical Posture",
+    "fundamental": "Fundamental Analysis",
+    "macro": "Macroeconomic Context",
+    "risk": "Risk Management",
+}
+
+
+def _synthesize_portfolio_commentary_with_gemini(
+    target_ccy: str,
+    target_date: str,
+    kpis: dict[str, float],
+    symbols: list[str],
+    analyst_insights: dict[str, str],
+    fallback_commentaries: dict[str, dict[str, str]],
+) -> tuple[Optional[dict[str, dict[str, str]]], Optional[str], str]:
+    """Invoke Google Gemini synchronously to synthesize 4-quadrant portfolio executive commentary."""
+    import json
+
+    settings = get_settings()
+    model = settings.gemini_default_model or "gemini-4-neon"
+    api_key = settings.gemini_api_key
+    if not api_key:
+        return None, "Gemini API key is not configured. Operating in deterministic fallback mode.", model
+
+    holdings_str = ", ".join(symbols) if symbols else "None"
+    insights_lines = "\n".join(f"- {role}: {text}" for role, text in analyst_insights.items()) or "- None available"
+    prompt = (
+        f"You are an institutional portfolio strategist. Generate a concise 4-quadrant executive commentary "
+        f"for the portfolio as of {target_date} in {target_ccy}.\n\n"
+        f"Portfolio Metrics ({target_ccy}):\n"
+        f"- Total Portfolio (Holdings Market Value): {kpis['total_portfolio']:,.2f}\n"
+        f"- Injected Capital: {kpis['capital']:,.2f} (Capitalization Ratio: {kpis['capital_pct']:.1f}%)\n"
+        f"- Margin Loan: {kpis['margin']:,.2f} (Margin Utilization: {kpis['margin_pct']:.2f}%)\n"
+        f"- Realized PnL: {kpis['realized_pnl']:+,.2f}\n"
+        f"- Unrealized PnL: {kpis['unrealized_pnl']:+,.2f}\n"
+        f"- Total PnL: {kpis['total_pnl']:+,.2f} ({kpis['total_pnl_pct']:+.2f}%)\n"
+        f"- Active Holdings: {holdings_str}\n\n"
+        f"Recent Analyst Committee Highlights:\n{insights_lines}\n\n"
+        f"Respond ONLY with valid JSON (no markdown commentary outside JSON) in this exact schema:\n"
+        f'{{"technical":{{"status":"Bullish|Neutral|Bearish","bullets":["...","..."]}},'
+        f'"fundamental":{{"status":"Favorable|Cautious|Weak","bullets":["...","..."]}},'
+        f'"macro":{{"status":"Stable|Caution|Elevated","bullets":["...","..."]}},'
+        f'"risk":{{"status":"Healthy|Moderate|Elevated","bullets":["...","..."]}}}}'
+    )
+
+    try:
+        response = _call_gemini_sync(api_key, model, [prompt], use_search_grounding=False)
+        raw_text = (getattr(response, "text", None) or "").strip()
+        if not raw_text:
+            raise ValueError("Empty response returned by Gemini.")
+
+        cleaned = raw_text
+        if "```" in cleaned:
+            fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
+            if fence_match:
+                cleaned = fence_match.group(1)
+        json_start = cleaned.find("{")
+        json_end = cleaned.rfind("}")
+        if json_start != -1 and json_end != -1 and json_end > json_start:
+            cleaned = cleaned[json_start : json_end + 1]
+
+        parsed = json.loads(cleaned)
+        if not isinstance(parsed, dict):
+            raise ValueError("Gemini commentary payload was not a JSON object.")
+
+        merged: dict[str, dict[str, str]] = {}
+        for key, title in _QUADRANT_TITLES.items():
+            q_data = parsed.get(key)
+            fb = fallback_commentaries[key]
+            if isinstance(q_data, dict):
+                status_val = str(q_data.get("status") or fb["status"]).strip()[:32]
+                bullets = q_data.get("bullets")
+                if isinstance(bullets, list) and any(str(b).strip() for b in bullets):
+                    content_val = "\n".join(f"- {str(b).strip().lstrip('- ')}" for b in bullets if str(b).strip())
+                elif isinstance(q_data.get("content"), str) and q_data["content"].strip():
+                    content_val = q_data["content"].strip()
+                else:
+                    content_val = fb["content"]
+                merged[key] = {"title": title, "status": status_val, "content": content_val}
+            else:
+                merged[key] = dict(fb)
+
+        return merged, None, model
+    except Exception as exc:
+        logger.warning("Gemini portfolio overview commentary fell back to deterministic rules: %s", exc)
+        return None, _classify_gemini_fallback_warning(str(exc)), model
+
+
 def generate_portfolio_overview_commentary(
     db: Any,
     user_id: int = 1,
     currency: Optional[str] = None,
     as_of_date: Optional[str] = None,
     force_refresh: bool = False,
+    invoke_llm: bool = False,
 ) -> dict[str, Any]:
     """Synthesize or retrieve cached 4-quadrant AI portfolio commentary (Epic 0.6).
 
@@ -1337,6 +1429,40 @@ def generate_portfolio_overview_commentary(
         cached_entry = dict(_portfolio_commentary_cache[cache_key])
         cached_entry["cached"] = True
         return cached_entry
+
+    if not force_refresh and not invoke_llm:
+        from backend.db.models import AgentCommitteeRun
+
+        persisted_run = db.scalar(
+            select(AgentCommitteeRun)
+            .where(
+                AgentCommitteeRun.user_id == user_id,
+                AgentCommitteeRun.symbol == PORTFOLIO_COMMENTARY_SYMBOL,
+            )
+            .order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id))
+            .limit(1)
+        )
+        if persisted_run and isinstance(persisted_run.vote_breakdown, dict):
+            vb = persisted_run.vote_breakdown
+            saved_commentaries = vb.get("commentaries")
+            if (
+                isinstance(saved_commentaries, dict)
+                and vb.get("currency") == target_ccy
+                and vb.get("as_of_date") == target_date
+                and all(k in saved_commentaries for k in _QUADRANT_TITLES)
+            ):
+                persisted_payload = {
+                    "cached": True,
+                    "lastUpdated": (
+                        persisted_run.created_at.isoformat()
+                        if persisted_run.created_at
+                        else datetime.now(timezone.utc).isoformat()
+                    ),
+                    "commentaries": saved_commentaries,
+                    "fallback_warning": resolve_latest_fallback_warning(db, user_id=user_id),
+                }
+                _portfolio_commentary_cache[cache_key] = persisted_payload
+                return persisted_payload
 
     # Retrieve portfolio KPIs and positions
     overview = get_portfolio_4chart_overview(
@@ -1460,34 +1586,95 @@ def generate_portfolio_overview_commentary(
         risk_bullets.append(f"Risk committee note — {analyst_insights['risk']}")
     risk_content = "\n".join(f"- {b}" for b in risk_bullets)
 
-    # Detect fallback warning strictly from the latest committee run (never stale older runs)
-    fallback_warning_msg = resolve_latest_fallback_warning(db, user_id=user_id)
+    deterministic_commentaries: dict[str, dict[str, str]] = {
+        "technical": {
+            "title": "Technical Posture",
+            "status": tech_status,
+            "content": tech_content,
+        },
+        "fundamental": {
+            "title": "Fundamental Analysis",
+            "status": fund_status,
+            "content": fund_content,
+        },
+        "macro": {
+            "title": "Macroeconomic Context",
+            "status": macro_status,
+            "content": macro_content,
+        },
+        "risk": {
+            "title": "Risk Management",
+            "status": risk_status,
+            "content": risk_content,
+        },
+    }
+
+    final_commentaries = deterministic_commentaries
+    fallback_warning_msg: Optional[str] = None
+
+    if invoke_llm:
+        live_commentaries, live_warning, resolved_model = _synthesize_portfolio_commentary_with_gemini(
+            target_ccy=target_ccy,
+            target_date=target_date,
+            kpis={
+                "total_portfolio": tot_val,
+                "capital": cap,
+                "capital_pct": cap_pct,
+                "margin": margin,
+                "margin_pct": margin_pct,
+                "realized_pnl": rpnl,
+                "unrealized_pnl": upnl,
+                "total_pnl": tot_pnl,
+                "total_pnl_pct": tot_pnl_pct,
+            },
+            symbols=symbols,
+            analyst_insights=analyst_insights,
+            fallback_commentaries=deterministic_commentaries,
+        )
+        if live_commentaries is not None:
+            final_commentaries = live_commentaries
+            fallback_warning_msg = None
+            try:
+                from backend.db.models import AgentCommitteeRun
+
+                tech_s = live_commentaries["technical"]["status"]
+                consensus = tech_s if tech_s in ("Bullish", "Bearish", "Neutral") else "Neutral"
+                summary_text = "\n".join(
+                    f"### {q['title']} ({q['status']})\n{q['content']}" for q in live_commentaries.values()
+                )
+                run_row = AgentCommitteeRun(
+                    user_id=user_id,
+                    symbol=PORTFOLIO_COMMENTARY_SYMBOL,
+                    provider="gemini",
+                    model=resolved_model,
+                    consensus_bias=consensus,
+                    consensus_confidence=80,
+                    executive_summary=summary_text,
+                    vote_breakdown={
+                        "currency": target_ccy,
+                        "as_of_date": target_date,
+                        "commentaries": live_commentaries,
+                    },
+                    created_at=datetime.now(timezone.utc),
+                )
+                db.add(run_row)
+                db.commit()
+            except Exception as persist_err:
+                logger.warning("Failed to persist live portfolio commentary run: %s", persist_err)
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+        else:
+            fallback_warning_msg = live_warning
+    else:
+        # Detect fallback warning strictly from the latest committee run (never stale older runs)
+        fallback_warning_msg = resolve_latest_fallback_warning(db, user_id=user_id)
 
     payload = {
         "cached": False,
         "lastUpdated": datetime.now(timezone.utc).isoformat(),
-        "commentaries": {
-            "technical": {
-                "title": "Technical Posture",
-                "status": tech_status,
-                "content": tech_content,
-            },
-            "fundamental": {
-                "title": "Fundamental Analysis",
-                "status": fund_status,
-                "content": fund_content,
-            },
-            "macro": {
-                "title": "Macroeconomic Context",
-                "status": macro_status,
-                "content": macro_content,
-            },
-            "risk": {
-                "title": "Risk Management",
-                "status": risk_status,
-                "content": risk_content,
-            },
-        },
+        "commentaries": final_commentaries,
         "fallback_warning": fallback_warning_msg,
     }
     _portfolio_commentary_cache[cache_key] = payload
