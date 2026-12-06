@@ -101,8 +101,16 @@ export interface GicsSectorTreemapProps {
   compact?: boolean;
 }
 
-const COMPACT_MIN_FLEX_WEIGHT = 5.5;
-const FULL_MIN_FLEX_WEIGHT = 4.0;
+const TREEMAP_WEIGHT_EXPONENT = 0.5;
+const COMPACT_MIN_FLEX_WEIGHT = 2.2;
+const FULL_MIN_FLEX_WEIGHT = 2.0;
+const NARROW_TILE_SHARE_THRESHOLD_PCT = 24;
+const COMPACT_WEIGHT_SHARE_THRESHOLD_PCT = 26;
+
+export function computeTileFlexWeight(weight: number, compact: boolean): number {
+  const floor = compact ? COMPACT_MIN_FLEX_WEIGHT : FULL_MIN_FLEX_WEIGHT;
+  return Math.max(Math.pow(Math.max(weight, 0), TREEMAP_WEIGHT_EXPONENT), floor);
+}
 
 export const GicsSectorTreemap: React.FC<GicsSectorTreemapProps> = ({
   sectors,
@@ -118,9 +126,8 @@ export const GicsSectorTreemap: React.FC<GicsSectorTreemapProps> = ({
     const row2 = sorted.slice(3, 7);
     const row3 = sorted.slice(7, 11);
 
-    const floorWeight = compact ? COMPACT_MIN_FLEX_WEIGHT : FULL_MIN_FLEX_WEIGHT;
     const getRowFlexTotal = (r: SectorItem[]) =>
-      r.reduce((sum, s) => sum + Math.max(s.weight, floorWeight), 0);
+      r.reduce((sum, s) => sum + computeTileFlexWeight(s.weight, compact), 0);
 
     return [
       {
@@ -133,19 +140,18 @@ export const GicsSectorTreemap: React.FC<GicsSectorTreemapProps> = ({
         rowId: 2,
         sectors: row2,
         totalFlexWeight: getRowFlexTotal(row2),
-        minHeight: compact ? 'min-h-[74px]' : 'min-h-[105px]',
+        minHeight: compact ? 'min-h-[74px]' : 'min-h-[110px]',
       },
       {
         rowId: 3,
         sectors: row3,
         totalFlexWeight: getRowFlexTotal(row3),
-        minHeight: compact ? 'min-h-[72px]' : 'min-h-[95px]',
+        minHeight: compact ? 'min-h-[72px]' : 'min-h-[110px]',
       },
     ];
   }, [sectors, sortBy, compact]);
 
   const isInteractive = typeof onSelectTicker === 'function';
-  const floorWeight = compact ? COMPACT_MIN_FLEX_WEIGHT : FULL_MIN_FLEX_WEIGHT;
 
   return (
     <div
@@ -157,19 +163,30 @@ export const GicsSectorTreemap: React.FC<GicsSectorTreemapProps> = ({
           {row.sectors.map((sec) => {
             const heat = getHeatColorClass(sec.value);
             const isSelected = isInteractive && sec.ticker === selectedTicker;
-            const effWeight = Math.max(sec.weight, floorWeight);
+            const effWeight = computeTileFlexWeight(sec.weight, compact);
             const sharePct = Math.round((effWeight / (row.totalFlexWeight || 1)) * 100);
+            const isNarrowTile = !compact && sharePct < NARROW_TILE_SHARE_THRESHOLD_PCT;
             const formattedReturn = `${sec.value >= 0 ? '+' : ''}${sec.value.toFixed(2)}%`;
             const nativeTooltip = `${sec.ticker} — ${sec.label} | Return: ${formattedReturn} | Weight: ${sec.weight.toFixed(1)}% | ${sec.relativeRotation}`;
+            const badgeColorClass =
+              sec.relativeRotation === 'Leading'
+                ? 'bg-emerald-950/40 text-emerald-100 border border-emerald-400/30'
+                : sec.relativeRotation === 'Weakening'
+                ? 'bg-amber-950/40 text-amber-100 border border-amber-400/30'
+                : sec.relativeRotation === 'Improving'
+                ? 'bg-blue-950/40 text-blue-100 border border-blue-400/30'
+                : 'bg-rose-950/40 text-rose-100 border border-rose-400/30';
 
             return (
               <div
                 key={sec.ticker}
                 data-testid={`sector-tile-${sec.ticker}`}
+                data-layout={isNarrowTile ? 'stacked' : 'wide'}
+                data-share-pct={sharePct}
                 title={nativeTooltip}
                 onClick={isInteractive ? () => onSelectTicker(sec.ticker) : undefined}
                 style={{ flex: `${effWeight} 1 0%` }}
-                className={`min-w-0 overflow-hidden ${compact ? 'p-1.5 sm:p-2' : 'p-2.5'} rounded-lg flex flex-col justify-between transition-all ${heat.bg} ${heat.text} ${
+                className={`min-w-0 overflow-hidden ${compact ? 'p-1.5 sm:p-2' : isNarrowTile ? 'p-2' : 'p-2.5'} rounded-lg flex flex-col justify-between transition-all ${heat.bg} ${heat.text} ${
                   isInteractive
                     ? isSelected
                       ? 'cursor-pointer ring-4 ring-blue-600 shadow-md z-10'
@@ -177,11 +194,17 @@ export const GicsSectorTreemap: React.FC<GicsSectorTreemapProps> = ({
                     : 'hover:opacity-95'
                 }`}
               >
-                <div className="flex items-start justify-between gap-1 min-w-0">
-                  <div className="min-w-0 flex-1">
+                <div
+                  className={
+                    isNarrowTile
+                      ? 'flex flex-col items-start gap-0.5 min-w-0'
+                      : 'flex items-start justify-between gap-1 min-w-0'
+                  }
+                >
+                  <div className="min-w-0 w-full flex-1">
                     <span
-                      className={`block font-extrabold tracking-tight truncate ${
-                        compact ? 'text-[11px] sm:text-xs' : 'text-sm sm:text-base'
+                      className={`block font-extrabold tracking-tight leading-tight truncate ${
+                        compact ? 'text-[11px] sm:text-xs' : isNarrowTile ? 'text-xs sm:text-sm' : 'text-sm sm:text-base'
                       }`}
                     >
                       {sec.ticker}
@@ -196,32 +219,32 @@ export const GicsSectorTreemap: React.FC<GicsSectorTreemapProps> = ({
                   </div>
                   {!compact && (
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[8px] sm:text-[9px] font-mono font-bold uppercase tracking-wider shrink-0 ${
-                        sec.relativeRotation === 'Leading'
-                          ? 'bg-emerald-950/40 text-emerald-100 border border-emerald-400/30'
-                          : sec.relativeRotation === 'Weakening'
-                          ? 'bg-amber-950/40 text-amber-100 border border-amber-400/30'
-                          : sec.relativeRotation === 'Improving'
-                          ? 'bg-blue-950/40 text-blue-100 border border-blue-400/30'
-                          : 'bg-rose-950/40 text-rose-100 border border-rose-400/30'
-                      }`}
+                      className={`px-1 py-0.5 rounded text-[8px] ${
+                        isNarrowTile ? 'leading-none' : 'sm:px-1.5 sm:text-[9px]'
+                      } font-mono font-bold uppercase tracking-wider shrink-0 ${badgeColorClass}`}
                     >
                       {sec.relativeRotation}
                     </span>
                   )}
                 </div>
-                <div className={`flex items-end justify-between gap-1 font-mono min-w-0 ${compact ? 'mt-1' : 'mt-2'}`}>
+                <div
+                  className={
+                    isNarrowTile
+                      ? 'flex flex-col items-start gap-0.5 font-mono min-w-0 mt-1.5'
+                      : `flex items-end justify-between gap-1 font-mono min-w-0 ${compact ? 'mt-1' : 'mt-2'}`
+                  }
+                >
                   <span
-                    className={`font-black whitespace-nowrap truncate ${
-                      compact ? 'text-xs' : 'text-sm sm:text-lg'
+                    className={`font-black whitespace-nowrap leading-tight ${
+                      compact ? 'text-xs truncate' : isNarrowTile ? 'text-xs sm:text-sm' : 'text-sm sm:text-lg'
                     }`}
                   >
                     {formattedReturn}
                   </span>
-                  {(!compact || sharePct >= 26) && (
+                  {(!compact || sharePct >= COMPACT_WEIGHT_SHARE_THRESHOLD_PCT) && (
                     <span
-                      className={`opacity-85 font-medium whitespace-nowrap shrink-0 ${
-                        compact ? 'text-[9px] hidden xl:inline' : 'text-[10px] sm:text-xs'
+                      className={`opacity-85 font-medium whitespace-nowrap shrink-0 leading-tight ${
+                        compact ? 'text-[9px] hidden xl:inline' : isNarrowTile ? 'text-[9px] sm:text-[10px]' : 'text-[10px] sm:text-xs'
                       }`}
                     >
                       {sec.weight.toFixed(1)}% wt
