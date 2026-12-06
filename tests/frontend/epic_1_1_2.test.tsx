@@ -4,6 +4,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import '@testing-library/jest-dom';
 import PortfolioOverview from '../../frontend/src/components/portfolio/PortfolioOverview';
 import IndustrySectorView from '../../frontend/src/components/research/IndustrySectorView';
+import { GicsSectorTreemap } from '../../frontend/src/components/research/GicsSectorTreemap';
 import apiClient from '../../frontend/src/services/apiClient';
 
 describe('Epic 1.1.2: Portfolio Overview Chart 3 Label & Chart 4 GICS Sector Heatmap', () => {
@@ -318,5 +319,38 @@ describe('Epic 1.1.2: By Industry / Sector Option C, Vote Counts, Markdown & New
 
     // After live AI run succeeds today, XLK button switches to Analyzed Today (1/day)
     expect(await screen.findByText('Analyzed Today (1/day)')).toBeInTheDocument();
+  });
+
+  it('prevents small-weight tiles from being crushed by XLK in Quadrants sort mode', () => {
+    const sectors = [
+      { id: 'XLF', ticker: 'XLF', label: 'Financials', value: 0.16, weight: 13.2, subtext: 'XLF', relativeRotation: 'Leading', rsScore: 1.02, rsMomentum: 0.01 },
+      { id: 'XLV', ticker: 'XLV', label: 'Healthcare', value: 1.39, weight: 12.4, subtext: 'XLV', relativeRotation: 'Leading', rsScore: 1.03, rsMomentum: 0.01 },
+      { id: 'XLY', ticker: 'XLY', label: 'Consumer Discretionary', value: -1.43, weight: 10.3, subtext: 'XLY', relativeRotation: 'Leading', rsScore: 1.01, rsMomentum: 0.01 },
+      { id: 'XLC', ticker: 'XLC', label: 'Communication Services', value: -0.19, weight: 9.1, subtext: 'XLC', relativeRotation: 'Leading', rsScore: 1.01, rsMomentum: 0.01 },
+      { id: 'XLI', ticker: 'XLI', label: 'Industrials', value: -1.04, weight: 8.7, subtext: 'XLI', relativeRotation: 'Leading', rsScore: 1.01, rsMomentum: 0.01 },
+      { id: 'XLP', ticker: 'XLP', label: 'Consumer Staples', value: 1.23, weight: 5.9, subtext: 'XLP', relativeRotation: 'Leading', rsScore: 1.02, rsMomentum: 0.01 },
+      { id: 'XLB', ticker: 'XLB', label: 'Materials', value: 1.49, weight: 2.4, subtext: 'XLB', relativeRotation: 'Leading', rsScore: 1.02, rsMomentum: 0.01 },
+      { id: 'XLU', ticker: 'XLU', label: 'Utilities', value: 0.14, weight: 2.3, subtext: 'XLU', relativeRotation: 'Leading', rsScore: 1.01, rsMomentum: 0.01 },
+      { id: 'XLRE', ticker: 'XLRE', label: 'Real Estate', value: 0.55, weight: 2.2, subtext: 'XLRE', relativeRotation: 'Leading', rsScore: 1.01, rsMomentum: 0.01 },
+      { id: 'XLE', ticker: 'XLE', label: 'Energy', value: -0.64, weight: 3.8, subtext: 'XLE', relativeRotation: 'Improving', rsScore: 0.99, rsMomentum: 0.01 },
+      { id: 'XLK', ticker: 'XLK', label: 'Information Technology', value: -4.98, weight: 29.5, subtext: 'XLK', relativeRotation: 'Lagging', rsScore: 0.95, rsMomentum: -0.02 },
+    ];
+
+    render(<GicsSectorTreemap sectors={sectors} sortBy="quadrant" selectedTicker="XLRE" onSelectTicker={vi.fn()} />);
+
+    for (const ticker of ['XLU', 'XLRE', 'XLE', 'XLB']) {
+      const tile = screen.getByTestId(`sector-tile-${ticker}`);
+      expect(Number(tile.getAttribute('data-share-pct'))).toBeGreaterThanOrEqual(17);
+      expect(tile).toHaveAttribute('data-layout', 'stacked');
+    }
+
+    const xlkTile = screen.getByTestId('sector-tile-XLK');
+    expect(xlkTile).toHaveAttribute('data-layout', 'wide');
+    expect(Number(xlkTile.getAttribute('data-share-pct'))).toBeGreaterThan(
+      Number(screen.getByTestId('sector-tile-XLRE').getAttribute('data-share-pct'))
+    );
+    expect(screen.getByText('+0.55%')).toBeInTheDocument();
+    expect(screen.getByText('+1.49%')).toBeInTheDocument();
+    expect(screen.getByText('-4.98%')).toBeInTheDocument();
   });
 });
