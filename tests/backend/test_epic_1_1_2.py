@@ -355,6 +355,10 @@ def test_portfolio_commentary_refresh_invokes_gemini_and_clears_stale_warning(
         }
     )
     monkeypatch.setattr(
+        "backend.services.agent_orchestrator.get_settings",
+        lambda: SimpleNamespace(gemini_default_model="gemini-4-neon", gemini_api_key="test-key"),
+    )
+    monkeypatch.setattr(
         "backend.services.agent_orchestrator._call_gemini_sync",
         lambda *_a, **_k: SimpleNamespace(text=f"```json\n{live_json}\n```"),
     )
@@ -377,6 +381,8 @@ def test_portfolio_commentary_refresh_surfaces_429_spend_cap_on_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """When live Gemini fails with 429 spend cap during refresh, return deterministic bullets + 429 warning."""
+    from types import SimpleNamespace
+
     from backend.services.agent_orchestrator import _portfolio_commentary_cache
 
     client.cookies.set("alpha_sid", seed_test_data["session_sid"])
@@ -387,6 +393,10 @@ def test_portfolio_commentary_refresh_surfaces_429_spend_cap_on_failure(
             "429 RESOURCE_EXHAUSTED: Your project has exceeded its monthly spending cap at https://ai.studio/spend"
         )
 
+    monkeypatch.setattr(
+        "backend.services.agent_orchestrator.get_settings",
+        lambda: SimpleNamespace(gemini_default_model="gemini-4-neon", gemini_api_key="test-key"),
+    )
     monkeypatch.setattr("backend.services.agent_orchestrator._call_gemini_sync", _raise_spend_cap)
 
     resp = client.post("/api/v1/portfolio/overview/commentary/refresh?currency=SGD&date=2026-03-31")
