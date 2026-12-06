@@ -134,6 +134,82 @@ describe('Epic 1.1.2: Portfolio Overview Chart 3 Label & Chart 4 GICS Sector Hea
     });
     expect(await screen.findByText(/\+3\.20%/)).toBeInTheDocument();
   });
+
+  it('clears stale overview fallback_warning banner immediately when AI Analysis succeeds live', async () => {
+    vi.spyOn(apiClient, 'getPortfolioOverview').mockResolvedValue({
+      parameters: { currency: 'SGD', selectedDate: '2026-12-06', timeframe: '6M' },
+      kpis: {
+        netAssetValue: 268751,
+        cashBalance: 0,
+        marginLoan: 413257,
+        dayPnL: 0,
+        realizedPnL: 10830,
+        realizedPnLPct: 5.48,
+        unrealizedPnL: -92062,
+        unrealizedPnLPct: -46.61,
+        totalPnL: -88917,
+        totalPnLPct: -45.02,
+        capital: 197512,
+        capitalPct: 41.4,
+        margin: 413257,
+        marginPct: 209.23,
+        totalPortfolio: 268751,
+        totalPortfolioPct: 36.07,
+        pctReturn: -45.02,
+        currency: 'SGD',
+      },
+      chart1_portfolio_capital_margin: [],
+      chart2_pnl_breakdown: { portfolio: [], stocks: {} },
+      chart3_asset_allocation: [],
+      chart4_daily_pnl_drawdown: [],
+      trade_annotations: [],
+      capital_annotations: [],
+      fallback_warning: 'Google Gemini credits depleted (402 RESOURCE_EXHAUSTED). Operating in deterministic fallback mode.',
+    });
+
+    vi.spyOn(apiClient, 'getPortfolioCommentary').mockResolvedValue({
+      cached: true,
+      lastUpdated: '2026-11-26T10:00:00Z',
+      commentaries: {
+        technical: { title: 'Technical Posture', status: 'Bearish', content: 'Old fallback.' },
+        fundamental: { title: 'Fundamental Analysis', status: 'Cautious', content: 'Old fallback.' },
+        macro: { title: 'Macroeconomic Context', status: 'Caution', content: 'Old fallback.' },
+        risk: { title: 'Risk Management', status: 'Elevated', content: 'Old fallback.' },
+      },
+      fallback_warning: 'Google Gemini credits depleted (402 RESOURCE_EXHAUSTED). Operating in deterministic fallback mode.',
+    });
+
+    vi.spyOn(apiClient, 'getSectorPerformance').mockResolvedValue({
+      horizon: '1D',
+      asOfDate: '2026-12-06',
+      benchmark: 'SPY',
+      benchmarkReturn: 0.0,
+      sectors: [],
+    });
+
+    vi.spyOn(apiClient, 'refreshPortfolioCommentary').mockResolvedValue({
+      cached: false,
+      lastUpdated: '2026-12-06T12:55:00Z',
+      commentaries: {
+        technical: { title: 'Technical Posture', status: 'Bullish', content: '- Live Gemini commentary.' },
+        fundamental: { title: 'Fundamental Analysis', status: 'Favorable', content: '- Live Gemini commentary.' },
+        macro: { title: 'Macroeconomic Context', status: 'Stable', content: '- Live Gemini commentary.' },
+        risk: { title: 'Risk Management', status: 'Moderate', content: '- Live Gemini commentary.' },
+      },
+      fallback_warning: null,
+    });
+
+    render(<PortfolioOverview />);
+
+    expect(await screen.findByText(/AI Provider Service Notice:/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /AI Analysis/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText(/AI Provider Service Notice:/i)).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByText(/Live Gemini commentary/i).length).toBeGreaterThan(0);
+  });
 });
 
 describe('Epic 1.1.2: By Industry / Sector Option C, Vote Counts, Markdown & News Pagination', () => {

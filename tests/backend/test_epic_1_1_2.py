@@ -293,3 +293,106 @@ def test_hkd_currency_conversion_differs_from_usd_when_exchange_rates_lacks_hkd(
     usd_overview = get_portfolio_4chart_overview(db_session, user_id=1, currency="USD")
     hkd_overview = get_portfolio_4chart_overview(db_session, user_id=1, currency="HKD")
     assert hkd_overview["kpis"]["totalPortfolio"] > usd_overview["kpis"]["totalPortfolio"] * 7.0
+
+
+def test_portfolio_commentary_refresh_invokes_gemini_and_clears_stale_warning(
+    client: TestClient,
+    db_session: Session,
+    seed_test_data: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """POST /api/v1/portfolio/overview/commentary/refresh invokes Gemini live and clears prior 402 banner."""
+    import json
+    from types import SimpleNamespace
+
+    from backend.services.agent_orchestrator import _portfolio_commentary_cache
+
+    client.cookies.set("alpha_sid", seed_test_data["session_sid"])
+    _portfolio_commentary_cache.clear()
+
+    # Seed stale failed 402 run
+    now = datetime.now(timezone.utc)
+    stale_402 = AgentCommitteeRun(
+        user_id=1,
+        symbol="XLB",
+        provider="gemini",
+        model="gemini-4-neon",
+        consensus_bias="Neutral",
+        consensus_confidence=50,
+        executive_summary="Deterministic fallback.",
+        created_at=now,
+    )
+    db_session.add(stale_402)
+    db_session.flush()
+    db_session.add(
+        AgentAnalystOutput(
+            run_id=stale_402.id,
+            user_id=1,
+            symbol="XLB",
+            analyst_role="technical",
+            directional_bias="Neutral",
+            confidence_score=50,
+            trend_status="Initiation",
+            summary_headline="Fallback",
+            markdown_output="Deterministic fallback.",
+            structured_metrics={
+                "fallback_warning": (
+                    "Google Gemini credits depleted (402 RESOURCE_EXHAUSTED). Operating in deterministic fallback mode."
+                )
+            },
+            created_at=now,
+        )
+    )
+    db_session.commit()
+
+    # Mock live Gemini response for Portfolio Overview AI Analysis
+    live_json = json.dumps(
+        {
+            "technical": {"status": "Bullish", "bullets": ["Live Gemini technical breadth improving."]},
+            "fundamental": {"status": "Favorable", "bullets": ["Live Gemini valuation cushion intact."]},
+            "macro": {"status": "Stable", "bullets": ["Live Gemini FX & rate posture balanced."]},
+            "risk": {"status": "Moderate", "bullets": ["Live Gemini margin buffer monitored."]},
+        }
+    )
+    monkeypatch.setattr(
+        "backend.services.agent_orchestrator._call_gemini_sync",
+        lambda *_a, **_k: SimpleNamespace(text=f"```json\n{live_json}\n```"),
+    )
+
+    resp = client.post("/api/v1/portfolio/overview/commentary/refresh?currency=SGD&date=2026-03-31")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["fallback_warning"] is None
+    assert "Live Gemini technical breadth improving." in body["commentaries"]["technical"]["content"]
+
+    # Subsequent GET /api/v1/portfolio/overview also has fallback_warning cleared
+    ov = client.get("/api/v1/portfolio/overview?currency=SGD&date=2026-03-31")
+    assert ov.status_code == 200
+    assert ov.json().get("fallback_warning") is None
+
+
+def test_portfolio_commentary_refresh_surfaces_429_spend_cap_on_failure(
+    client: TestClient,
+    seed_test_data: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When live Gemini fails with 429 spend cap during refresh, return deterministic bullets + 429 warning."""
+    from backend.services.agent_orchestrator import _portfolio_commentary_cache
+
+    client.cookies.set("alpha_sid", seed_test_data["session_sid"])
+    _portfolio_commentary_cache.clear()
+
+    def _raise_spend_cap(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError(
+            "429 RESOURCE_EXHAUSTED: Your project has exceeded its monthly spending cap at https://ai.studio/spend"
+        )
+
+    monkeypatch.setattr("backend.services.agent_orchestrator._call_gemini_sync", _raise_spend_cap)
+
+    resp = client.post("/api/v1/portfolio/overview/commentary/refresh?currency=SGD&date=2026-03-31")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["fallback_warning"] is not None
+    assert "429" in body["fallback_warning"]
+    assert "monthly spending cap" in body["fallback_warning"].lower()
+    assert "402" not in body["fallback_warning"]

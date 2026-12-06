@@ -275,6 +275,9 @@ export const PortfolioOverview: React.FC = () => {
         ? await apiClient.refreshPortfolioCommentary({ currency: ccy, date: dt })
         : await apiClient.getPortfolioCommentary({ currency: ccy, date: dt });
       setCommentaryData(res);
+      if (force) {
+        setData((prev) => (prev ? { ...prev, fallback_warning: res.fallback_warning ?? null } : prev));
+      }
     } catch {
       // Graceful fallback if commentary is offline
     } finally {
