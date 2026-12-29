@@ -58,6 +58,42 @@ class Settings(BaseSettings):
         default="gemini-4-neon",
         alias="GEMINI_DEFAULT_MODEL",
     )
+    gemini_fast_model: str = Field(
+        default="gemini-4-hydrogen",
+        alias="GEMINI_FAST_MODEL",
+    )
+    ai_max_output_tokens_specialist: int = Field(
+        default=1500,
+        alias="AI_MAX_OUTPUT_TOKENS_SPECIALIST",
+    )
+    ai_max_output_tokens_summary: int = Field(
+        default=900,
+        alias="AI_MAX_OUTPUT_TOKENS_SUMMARY",
+    )
+    ai_max_output_tokens_chat: int = Field(
+        default=1000,
+        alias="AI_MAX_OUTPUT_TOKENS_CHAT",
+    )
+    ai_thinking_budget_fast: int = Field(
+        default=256,
+        alias="AI_THINKING_BUDGET_FAST",
+    )
+    ai_thinking_budget_deep: int = Field(
+        default=1024,
+        alias="AI_THINKING_BUDGET_DEEP",
+    )
+    ai_macro_cache_ttl_hours: int = Field(
+        default=24,
+        alias="AI_MACRO_CACHE_TTL_HOURS",
+    )
+    ai_chat_max_turns: int = Field(
+        default=8,
+        alias="AI_CHAT_MAX_TURNS",
+    )
+    ai_daily_reuse_enabled: bool = Field(
+        default=True,
+        alias="AI_DAILY_REUSE_ENABLED",
+    )
     gemini_transient_max_retries: int = Field(
         default=2,
         alias="GEMINI_TRANSIENT_MAX_RETRIES",

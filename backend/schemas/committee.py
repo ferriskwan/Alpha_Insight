@@ -30,6 +30,15 @@ class ModelOptionItem(BaseModel):
     is_default: bool = False
 
 
+class TokenUsageDTO(BaseModel):
+    """Token telemetry counters captured from LLM provider usage metadata."""
+
+    prompt_tokens: int = 0
+    output_tokens: int = 0
+    thinking_tokens: int = 0
+    total_tokens: int = 0
+
+
 class CommitteeRunRequest(BaseModel):
     """Request payload for POST /api/v1/committee/run."""
 
@@ -37,6 +46,7 @@ class CommitteeRunRequest(BaseModel):
     provider: Literal["gemini", "kimi"] = "gemini"
     model: Optional[str] = None
     lookback_runs: int = Field(default=3, ge=0, le=20)
+    force_refresh: bool = False
 
 
 class AgentAnalystOutputResponse(BaseModel):
@@ -54,6 +64,8 @@ class AgentAnalystOutputResponse(BaseModel):
     markdown_output: str
     structured_metrics: dict[str, Any] = Field(default_factory=dict)
     referenced_output_ids: list[int] = Field(default_factory=list)
+    model_used: Optional[str] = None
+    token_usage: Optional[TokenUsageDTO] = None
     created_at: datetime
 
 
@@ -71,6 +83,9 @@ class CommitteeRunSummaryResponse(BaseModel):
     vote_breakdown: dict[str, str] = Field(default_factory=dict)
     created_at: datetime
     fallback_warning: Optional[str] = None
+    token_usage: Optional[TokenUsageDTO] = None
+    reused_today_run: bool = False
+    reused_message: Optional[str] = None
 
 
 class CommitteeRunDetailResponse(CommitteeRunSummaryResponse):
@@ -110,6 +125,7 @@ class AgentContextualChatResponse(BaseModel):
     symbol: Optional[str] = None
     run_id: Optional[int] = None
     active_route: Optional[str] = None
+    token_usage: Optional[TokenUsageDTO] = None
 
 
 class StoredChatMessageResponse(BaseModel):
@@ -132,6 +148,7 @@ class MacroAnalysisRunRequest(BaseModel):
     provider: Literal["gemini", "kimi"] = "gemini"
     model: Optional[str] = None
     lookback_runs: int = Field(default=3, ge=0, le=20)
+    force_refresh: bool = False
 
 
 class WatchlistIndexSnapshotItem(BaseModel):
@@ -158,6 +175,8 @@ class MacroWorkbenchResponse(BaseModel):
 
     run: Optional[CommitteeRunSummaryResponse] = None
     fallback_warning: Optional[str] = None
+    reused_today_run: bool = False
+    reused_message: Optional[str] = None
     outputs: list[AgentAnalystOutputResponse] = Field(default_factory=list)
     past_outputs: list[AgentAnalystOutputResponse] = Field(default_factory=list)
     benchmark_symbol: str

@@ -575,6 +575,13 @@ export interface SectorCommitteeOutputItem {
   citations?: Array<{ title: string; url: string }>;
 }
 
+export interface TokenUsageDTO {
+  prompt_tokens: number;
+  output_tokens: number;
+  thinking_tokens: number;
+  total_tokens: number;
+}
+
 export interface SectorCommitteeResponse {
   run_id: number;
   symbol: string;
@@ -590,6 +597,7 @@ export interface SectorCommitteeResponse {
   fallback_warning?: string | null;
   daily_quota_reached?: boolean;
   daily_quota_message?: string;
+  token_usage?: TokenUsageDTO | null;
   history?: Array<{ run_id: number; created_at: string; consensus_bias: string; model: string }>;
   created_at: string;
 }
@@ -624,6 +632,7 @@ export interface CommitteeRunRequestPayload {
   provider?: 'gemini' | 'kimi';
   model?: string;
   lookback_runs?: number;
+  force_refresh?: boolean;
 }
 
 export interface AgentAnalystOutputDTO {
@@ -639,6 +648,8 @@ export interface AgentAnalystOutputDTO {
   markdown_output: string;
   structured_metrics: Record<string, any>;
   referenced_output_ids: number[];
+  model_used?: string | null;
+  token_usage?: TokenUsageDTO | null;
   created_at: string;
 }
 
@@ -654,6 +665,9 @@ export interface CommitteeRunSummaryDTO {
   vote_breakdown: Record<string, string>;
   created_at: string;
   fallback_warning?: string | null;
+  token_usage?: TokenUsageDTO | null;
+  reused_today_run?: boolean;
+  reused_message?: string | null;
 }
 
 export interface CommitteeRunDetailDTO extends CommitteeRunSummaryDTO {
@@ -680,6 +694,7 @@ export interface AgentContextualChatResponsePayload {
   symbol?: string | null;
   run_id?: number | null;
   active_route?: string | null;
+  token_usage?: TokenUsageDTO | null;
 }
 
 export interface StoredChatMessageDTO {
@@ -754,6 +769,8 @@ export interface LiveFxRateItem {
 export interface MacroWorkbenchResponseDTO {
   run: CommitteeRunSummaryDTO | null;
   fallback_warning?: string | null;
+  reused_today_run?: boolean;
+  reused_message?: string | null;
   outputs: AgentAnalystOutputDTO[];
   past_outputs: AgentAnalystOutputDTO[];
   benchmark_symbol: string;

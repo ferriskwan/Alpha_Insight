@@ -23,6 +23,7 @@ from backend.repositories.research_repo import (
     get_sector_performance,
     get_stock_analyst_data,
 )
+from backend.repositories.sys_repo import get_ai_runtime_config
 from backend.schemas.auth import UserProfileResponse
 from backend.services.agent_orchestrator import run_sector_committee_orchestration
 from backend.services.chart_runner import generate_candlestick_png
@@ -181,6 +182,7 @@ async def refresh_sector_committee(
         return res
 
     ctx = build_sector_committee_context(db=db, symbol=clean_sym, user_id=user_id)
+    ai_cfg = get_ai_runtime_config(db)
     orch_res = await run_sector_committee_orchestration(
         symbol=clean_sym,
         provider=provider,
@@ -188,6 +190,7 @@ async def refresh_sector_committee(
         sector_metrics=ctx["sector_metrics"],
         news_items=ctx["news_items"],
         past_outputs=ctx["past_outputs"],
+        ai_config=ai_cfg,
     )
     run_row, output_rows = create_committee_run_with_outputs(
         db=db,

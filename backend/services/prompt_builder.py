@@ -12,6 +12,20 @@ from typing import Any, Optional
 
 from backend.schemas.analysis import AnalysisModulesConfig
 
+_SPECIALIST_LENGTH_RULE = (
+    "Output Length Discipline: Keep each section to 2-3 concise bullets (~250-350 words total). "
+    "Prioritize exact numeric levels, catalysts, risk thresholds, and citations over filler prose."
+)
+_SUMMARY_LENGTH_RULE = (
+    "Output Length Discipline: Keep each analyst takeaway to 1 concise sentence and "
+    "consensus/divergences to at most 3 bullets (~150-200 words total)."
+)
+
+
+def _compact_json(obj: Any) -> str:
+    """Serialize prompt context as compact JSON without indentation whitespace."""
+    return json.dumps(obj, separators=(",", ":"), default=str)
+
 
 def format_historical_outputs_block(past_outputs: list[dict[str, Any]]) -> str:
     """Format stored historical outputs from all 4 analyst roles for trend/reversal comparison."""
@@ -52,7 +66,7 @@ def build_technical_analyst_prompt(
     intraday microstructure (5m ATR, session VWAP, execution friction), and historical ledger audit.
     """
     history_block = format_historical_outputs_block(past_outputs)
-    context_json = json.dumps(market_context, indent=2, default=str)
+    context_json = _compact_json(market_context)
 
     return (
         f"# Role & Strict Segregation Mandate\n"
@@ -113,7 +127,7 @@ def build_technical_analyst_prompt(
         f"TREND_STATUS: [Continuation | Reversal | Initiation | Gap]\n"
         f"SUMMARY_HEADLINE: [Single concise sentence summarizing key technical setup and "
         f"support/resistance level]\n\n"
-        f"Then provide your structured Markdown report with sections:\n"
+        f"Then provide your structured Markdown report with sections ({_SPECIALIST_LENGTH_RULE}):\n"
         f"### 1. Price Structure, Moving Averages & Momentum\n"
         f"### 2. Intraday Microstructure & Fibonacci Retracement Levels\n"
         f"### 3. Historical Trend / Reversal Comparison\n"
@@ -131,7 +145,7 @@ def build_fundamental_analyst_prompt(
     valuation multiples, balance sheet solvency, and historical comparison.
     """
     history_block = format_historical_outputs_block(past_outputs)
-    context_json = json.dumps(fundamental_context, indent=2, default=str)
+    context_json = _compact_json(fundamental_context)
 
     return (
         f"# Role & Strict Segregation Mandate\n"
@@ -165,7 +179,7 @@ def build_fundamental_analyst_prompt(
         f"CONFIDENCE_SCORE: [Integer 0-100]\n"
         f"TREND_STATUS: [Continuation | Reversal | Initiation | Gap]\n"
         f"SUMMARY_HEADLINE: [Single concise sentence summarizing valuation and catalyst outlook]\n\n"
-        f"Then provide your structured Markdown report with sections:\n"
+        f"Then provide your structured Markdown report with sections ({_SPECIALIST_LENGTH_RULE}):\n"
         f"### 1. Catalyst Scan & Earnings Trajectory\n"
         f"### 2. Valuation Multiples & Balance Sheet Quality\n"
         f"### 3. Historical Fundamental Thesis Audit\n"
@@ -176,6 +190,7 @@ def build_macro_strategist_prompt(
     symbol: str,
     macro_context: dict[str, Any],
     past_outputs: list[dict[str, Any]],
+    use_cached_macro_only: bool = False,
 ) -> str:
     """Construct segregated prompt for the Macro Strategist agent.
 
@@ -183,7 +198,13 @@ def build_macro_strategist_prompt(
     curve structure, macro indicators, FX cross rates, and 11 GICS sector rotation.
     """
     history_block = format_historical_outputs_block(past_outputs)
-    context_json = json.dumps(macro_context, indent=2, default=str)
+    context_json = _compact_json(macro_context)
+    cached_macro_note = (
+        "\n- A fresh Macroeconomics workbench run is already included in `latest_stored_macro_outputs` below. "
+        "Synthesize strictly from those stored macro findings and database metrics without repeating web searches."
+        if use_cached_macro_only
+        else ""
+    )
 
     return (
         f"# Role & Strict Segregation Mandate\n"
@@ -203,7 +224,8 @@ def build_macro_strategist_prompt(
         f"   - Evaluate relative strength across the 11 GICS sectors and secular industry "
         f"tailwinds/headwinds affecting {symbol}.\n"
         f"4. **Historical Trend & Reversal Audit**:\n"
-        f"   - Compare current macro/sector conditions against the Historical Analyst Output Ledger.\n\n"
+        f"   - Compare current macro/sector conditions against the Historical Analyst Output Ledger."
+        f"{cached_macro_note}\n\n"
         f"# Current Macroeconomic & Sector Data for {symbol}\n"
         f"```json\n{context_json}\n```\n\n"
         f"# {history_block}\n\n"
@@ -213,8 +235,8 @@ def build_macro_strategist_prompt(
         f"CONFIDENCE_SCORE: [Integer 0-100]\n"
         f"TREND_STATUS: [Continuation | Reversal | Initiation | Gap]\n"
         f"SUMMARY_HEADLINE: [Single concise sentence summarizing yield curve and sector rotation impact]\n\n"
-        f"Then provide your structured Markdown report with inline citations `[Source Title](URL)` "
-        f"for all factual figures:\n"
+        f"Then provide your structured Markdown report ({_SPECIALIST_LENGTH_RULE}) with inline citations "
+        f"`[Source Title](URL)` for all factual figures:\n"
         f"### 1. Sovereign Yield Curve & Rate Cycle Impact\n"
         f"### 2. GICS Sector Rotation & FX Sensitivity\n"
         f"### 3. Historical Macro Regime Comparison\n"
@@ -237,9 +259,9 @@ def build_macro_dimension_prompt(
       - 'macro': Consolidated Macro Overview
     """
     history_block = format_historical_outputs_block(past_outputs)
-    exposure_json = json.dumps(watchlist_exposure, indent=2, default=str)
-    fx_json = json.dumps(fx_rates, indent=2, default=str)
-    bench_json = json.dumps(benchmark_snapshots, indent=2, default=str)
+    exposure_json = _compact_json(watchlist_exposure)
+    fx_json = _compact_json(fx_rates)
+    bench_json = _compact_json(benchmark_snapshots)
 
     citation_mandate = (
         "# ZERO-HALLUCINATION & MANDATORY CITATION RULE\n"
@@ -314,8 +336,8 @@ def build_macro_dimension_prompt(
         f"CONFIDENCE_SCORE: [Integer 0-100]\n"
         f"TREND_STATUS: [Continuation | Reversal | Initiation | Gap]\n"
         f"SUMMARY_HEADLINE: [Single concise sentence summarizing key macro finding and watchlist impact]\n\n"
-        f"Then provide your rich-text Markdown report with inline `[Source Title](URL)` citations "
-        f"and end with `### Verified Sources & Citations`.\n"
+        f"Then provide your rich-text Markdown report ({_SPECIALIST_LENGTH_RULE}) with inline "
+        f"`[Source Title](URL)` citations and end with `### Verified Sources & Citations`.\n"
     )
 
 
@@ -330,7 +352,7 @@ def build_risk_manager_prompt(
     drawdown budget, transaction cost friction, and ATR stop-loss sizing.
     """
     history_block = format_historical_outputs_block(past_outputs)
-    context_json = json.dumps(portfolio_risk_context, indent=2, default=str)
+    context_json = _compact_json(portfolio_risk_context)
 
     return (
         f"# Role & Strict Segregation Mandate\n"
@@ -361,7 +383,7 @@ def build_risk_manager_prompt(
         f"TREND_STATUS: [Continuation | Reversal | Initiation | Gap]\n"
         f"SUMMARY_HEADLINE: [Single concise sentence stating position sizing, cost basis "
         f"status, and stop-loss boundary]\n\n"
-        f"Then provide your structured Markdown report with sections:\n"
+        f"Then provide your structured Markdown report with sections ({_SPECIALIST_LENGTH_RULE}):\n"
         f"### 1. Position Exposure & Bidirectional Cost Basis Audit\n"
         f"### 2. Margin Utilization, Drawdown & Stop-Loss Sizing\n"
         f"### 3. Historical Risk Drift Comparison\n"
@@ -375,7 +397,7 @@ def build_executive_summary_prompt(
 ) -> str:
     """Construct prompt for the Executive Summary synthesizer consolidating all 4 analysts."""
     history_block = format_historical_outputs_block(past_outputs)
-    outputs_json = json.dumps(analyst_outputs, indent=2, default=str)
+    outputs_json = _compact_json(analyst_outputs)
 
     return (
         f"# Role & Consolidation Mandate\n"
@@ -393,8 +415,8 @@ def build_executive_summary_prompt(
         f"CONFIDENCE_SCORE: [Integer 0-100]\n"
         f"TREND_STATUS: [Continuation | Reversal | Initiation | Gap]\n"
         f"SUMMARY_HEADLINE: [Succinct 1-sentence executive conclusion consolidating all 4 analysts]\n\n"
-        f"Then provide a succinct Markdown Executive Summary structured as follows:\n"
-        f"### Consolidated Committee Synthesis\n"
+        f"Then provide a succinct Markdown Executive Summary ({_SUMMARY_LENGTH_RULE}) structured as follows:\n"
+        f"### Consolidated Committee Synthesis ({_SUMMARY_LENGTH_RULE})\n"
         f"- **Technical**: [1-sentence synthesis of technical setup and key price levels]\n"
         f"- **Fundamental**: [1-sentence synthesis of valuation and catalyst outlook]\n"
         f"- **Macro**: [1-sentence synthesis of yield curve and sector rotation impact]\n"
@@ -410,11 +432,13 @@ def build_contextual_chat_prompt(
     symbol: Optional[str],
     active_route: Optional[str],
     displayed_context: dict[str, Any],
+    max_turns: int = 8,
 ) -> str:
     """Construct context-aware prompt for the floating [Agentic Analyst] interactive chat window."""
-    context_json = json.dumps(displayed_context, indent=2, default=str)
+    context_json = _compact_json(displayed_context)
+    trimmed_messages = messages[-max_turns:] if max_turns > 0 else messages
     conversation_lines: list[str] = []
-    for msg in messages:
+    for msg in trimmed_messages:
         role_label = "User" if msg.get("role") == "user" else "Agentic Analyst"
         conversation_lines.append(f"{role_label}: {msg.get('content', '')}")
     conversation_str = "\n\n".join(conversation_lines)
@@ -737,8 +761,8 @@ def build_sector_analyst_prompt(
         f"CONFIDENCE_SCORE: (Integer 0-100)\n"
         f"TREND_STATUS: (Continuation / Reversal / Initiation / Gap)\n"
         f"SUMMARY_HEADLINE: (A single concise headline summarizing the sector's {role_clean} posture)\n\n"
-        f"Provide 3-4 structured Markdown sections detailing your findings, key catalysts, and risk factors. "
-        f"Cite publication URLs where applicable."
+        f"Provide 3-4 structured Markdown sections ({_SPECIALIST_LENGTH_RULE}) detailing your findings, "
+        f"key catalysts, and risk factors. Cite publication URLs where applicable."
     )
 
 
@@ -774,7 +798,7 @@ def build_sector_executive_summary_prompt(
         f"CONFIDENCE_SCORE: (Integer 0-100 consensus confidence)\n"
         f"TREND_STATUS: (Continuation / Reversal / Initiation / Gap)\n"
         f"SUMMARY_HEADLINE: (One-sentence executive consensus on {clean_sym} {sector_name})\n\n"
-        f"### Consolidated Committee Synthesis\n"
+        f"### Consolidated Committee Synthesis ({_SUMMARY_LENGTH_RULE})\n"
         f"- Technical, Fundamental, Macro, and Risk takeaways in clean bullet points.\n\n"
         f"### Strategic Sector Outlook & Tactical Positioning\n"
         f"- Concrete positioning recommendations, catalyst timelines, and downside thresholds."

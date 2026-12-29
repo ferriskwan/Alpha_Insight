@@ -24,7 +24,7 @@ import {
   WatchlistDataResponse,
   ModelOptionItem,
 } from '../../types/api';
-import { DisplayedScreenContext, RichMarkdown } from '../../design-system';
+import { DisplayedScreenContext, RichMarkdown, TokenUsageBadge } from '../../design-system';
 import SectorComparisonChart from './SectorComparisonChart';
 import ChartComparisonView from '../analyst/ChartComparisonView';
 import ProviderFallbackBanner from '../common/ProviderFallbackBanner';
@@ -190,12 +190,27 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
         const res = await apiClient.getSectorCommittee(ticker, runId);
         setCommitteeData(res);
         if (onContextUpdate) {
+          const compactSectorOutputs = (res.outputs || []).map((out: any) => ({
+            analyst_role: out.analyst_role || out.role,
+            directional_bias: out.directional_bias,
+            confidence_score: out.confidence_score,
+            summary_headline: out.summary_headline,
+          }));
           onContextUpdate({
             symbol: ticker,
             activeRoute: '/research/sectors',
             routeTitle: `Sector Research — ${ticker}`,
             contextPills: ['Sector Research', ticker, res.consensus_bias || 'Neutral'],
-            data: res as unknown as Record<string, unknown>,
+            data: {
+              symbol: res.symbol,
+              sector_name: res.sector_name,
+              activeRunId: res.run_id,
+              consensus_bias: res.consensus_bias,
+              consensus_confidence: res.consensus_confidence,
+              executive_summary: res.executive_summary,
+              vote_breakdown: res.vote_breakdown,
+              outputs: compactSectorOutputs,
+            },
           });
         }
       } catch (err) {
@@ -915,6 +930,7 @@ export const IndustrySectorView: React.FC<IndustrySectorViewProps> = ({
                       {committeeData.model}
                     </span>
                   ) : null}
+                  <TokenUsageBadge tokenUsage={committeeData?.token_usage} />
                 </div>
 
                 {/* Vote Breakdown Pill */}

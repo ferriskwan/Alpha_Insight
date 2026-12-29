@@ -563,6 +563,7 @@ export const apiClient = {
     provider?: 'gemini' | 'kimi';
     model?: string;
     lookback_runs?: number;
+    force_refresh?: boolean;
   }): Promise<MacroWorkbenchResponseDTO> {
     return fetchJson<MacroWorkbenchResponseDTO>('/api/v1/committee/macro/run', {
       method: 'POST',

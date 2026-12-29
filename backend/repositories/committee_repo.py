@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from sqlalchemy import desc, select
@@ -35,6 +35,21 @@ def _sanitize_json_payload(obj: Any) -> Any:
     return obj
 
 
+def serialize_token_usage(row: Any) -> Optional[dict[str, int]]:
+    """Return token usage dict when total_tokens is persisted on a run or output row, else None."""
+    if row is None:
+        return None
+    total = getattr(row, "total_tokens", None)
+    if total is None:
+        return None
+    return {
+        "prompt_tokens": int(getattr(row, "prompt_tokens", 0) or 0),
+        "output_tokens": int(getattr(row, "output_tokens", 0) or 0),
+        "thinking_tokens": int(getattr(row, "thinking_tokens", 0) or 0),
+        "total_tokens": int(total),
+    }
+
+
 def serialize_analyst_output(row: AgentAnalystOutput) -> dict[str, Any]:
     """Convert an AgentAnalystOutput ORM row into a dictionary matching AgentAnalystOutputResponse."""
     return {
@@ -52,6 +67,8 @@ def serialize_analyst_output(row: AgentAnalystOutput) -> dict[str, Any]:
         "referenced_output_ids": (
             [int(x) for x in row.referenced_output_ids] if isinstance(row.referenced_output_ids, list) else []
         ),
+        "model_used": getattr(row, "model_used", None),
+        "token_usage": serialize_token_usage(row),
         "created_at": row.created_at,
     }
 
@@ -133,7 +150,6 @@ def build_domain_contexts_for_symbol(
             "cycle_low": round(cycle_low, 2),
         },
         "intraday_microstructure": microstructure,
-        "recent_candles": series[-10:],
     }
 
     # 2. Fundamental Context
@@ -240,6 +256,7 @@ def create_committee_run_with_outputs(
     orchestration_result: dict[str, Any],
 ) -> tuple[AgentCommitteeRun, list[AgentAnalystOutput]]:
     """Persist a completed 4-analyst committee run and all 5 output records in PostgreSQL."""
+    run_usage = orchestration_result.get("token_usage") or {}
     run_row = AgentCommitteeRun(
         user_id=user_id,
         symbol=orchestration_result["symbol"],
@@ -249,12 +266,17 @@ def create_committee_run_with_outputs(
         consensus_confidence=int(orchestration_result["consensus_confidence"]),
         executive_summary=orchestration_result["executive_summary"],
         vote_breakdown=orchestration_result["vote_breakdown"],
+        prompt_tokens=run_usage.get("prompt_tokens") if run_usage else None,
+        output_tokens=run_usage.get("output_tokens") if run_usage else None,
+        thinking_tokens=run_usage.get("thinking_tokens") if run_usage else None,
+        total_tokens=run_usage.get("total_tokens") if run_usage else None,
     )
     db.add(run_row)
     db.flush()
 
     output_rows: list[AgentAnalystOutput] = []
     for item in orchestration_result.get("outputs", []):
+        item_usage = item.get("token_usage") or {}
         out_row = AgentAnalystOutput(
             run_id=run_row.id,
             user_id=user_id,
@@ -267,6 +289,11 @@ def create_committee_run_with_outputs(
             markdown_output=item["markdown_output"],
             structured_metrics=_sanitize_json_payload(item.get("structured_metrics") or {}),
             referenced_output_ids=item.get("referenced_output_ids") or [],
+            prompt_tokens=item_usage.get("prompt_tokens") if item_usage else None,
+            output_tokens=item_usage.get("output_tokens") if item_usage else None,
+            thinking_tokens=item_usage.get("thinking_tokens") if item_usage else None,
+            total_tokens=item_usage.get("total_tokens") if item_usage else None,
+            model_used=item.get("model_used"),
         )
         db.add(out_row)
         output_rows.append(out_row)
@@ -754,9 +781,11 @@ def normalize_vote_breakdown(
     return normalized
 
 
-def find_today_live_sector_run(db: Session, symbol: str) -> Optional[AgentCommitteeRun]:
-    """Return today's latest live (non-baseline, non-fallback) committee run for a specific sector symbol."""
-    clean_sym = (symbol or "XLK").strip().upper()
+def find_today_live_run(db: Session, symbol: str) -> Optional[AgentCommitteeRun]:
+    """Return today's latest live (non-baseline, non-fallback) committee run for any symbol."""
+    clean_sym = (symbol or "").strip().upper()
+    if not clean_sym:
+        return None
     today_start_utc = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     today_start_naive = today_start_utc.replace(tzinfo=None)
 
@@ -785,6 +814,42 @@ def find_today_live_sector_run(db: Session, symbol: str) -> Optional[AgentCommit
             continue
         return run
     return None
+
+
+def find_today_live_sector_run(db: Session, symbol: str) -> Optional[AgentCommitteeRun]:
+    """Return today's latest live (non-baseline, non-fallback) committee run for a specific sector symbol."""
+    return find_today_live_run(db=db, symbol=(symbol or "XLK").strip().upper())
+
+
+def has_fresh_live_macro_run(db: Session, ttl_hours: int = 24) -> bool:
+    """Return True when a non-baseline, non-fallback MACRO run exists within ttl_hours."""
+    if ttl_hours <= 0:
+        return False
+    now_utc = datetime.now(timezone.utc)
+    cutoff_utc = now_utc - timedelta(hours=ttl_hours)
+    cutoff_naive = cutoff_utc.replace(tzinfo=None)
+
+    candidate_runs = list(
+        db.scalars(
+            select(AgentCommitteeRun)
+            .where(AgentCommitteeRun.symbol == "MACRO")
+            .order_by(desc(AgentCommitteeRun.created_at), desc(AgentCommitteeRun.id))
+            .limit(5)
+        ).all()
+    )
+    for run in candidate_runs:
+        if not run.created_at:
+            continue
+        is_fresh = run.created_at >= cutoff_utc if run.created_at.tzinfo is not None else run.created_at >= cutoff_naive
+        if not is_fresh:
+            break
+        if is_baseline_committee_run(run):
+            continue
+        out_rows = list(db.scalars(select(AgentAnalystOutput).where(AgentAnalystOutput.run_id == run.id)).all())
+        if extract_run_fallback_warning(run, out_rows) is not None:
+            continue
+        return True
+    return False
 
 
 def get_latest_sector_committee_payload(
@@ -880,5 +945,6 @@ def get_latest_sector_committee_payload(
         "outputs": outputs,
         "history": history,
         "news_sources": news_items,
+        "token_usage": serialize_token_usage(target_run),
         "created_at": target_run.created_at.isoformat() if target_run and target_run.created_at else "",
     }

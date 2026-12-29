@@ -12,6 +12,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  branch-promotion-guard:
+    name: "Tier 0: Branch Promotion Policy"
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce Feature -> dev -> main Promotion Rule
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          echo "Checking PR promotion policy: ${HEAD_REF} -> ${BASE_REF}"
+          if [ "${BASE_REF}" = "main" ] && [ "${HEAD_REF}" != "dev" ]; then
+            echo "::error::Branch promotion policy violation: 'main' can only receive code changes from 'dev' (attempted '${HEAD_REF}' -> 'main'). Merge '${HEAD_REF}' into 'dev' first."
+            exit 1
+          fi
+          if [ "${BASE_REF}" = "dev" ] && [ "${HEAD_REF}" = "main" ]; then
+            echo "::error::Branch promotion policy violation: 'dev' must receive changes from feature/local branches, not 'main'."
+            exit 1
+          fi
+          echo "Branch promotion policy passed (${HEAD_REF} -> ${BASE_REF})."
+
   lint-and-format:
     name: "Tier 1: Ruff Lint & Format"
     runs-on: ubuntu-latest
