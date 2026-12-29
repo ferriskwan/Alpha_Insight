@@ -138,6 +138,12 @@ Create a centralized AI config resolver (e.g., `get_ai_runtime_config(db)`) that
   - Display a compact badge in the run header of `AnalystCommitteeView`, `MacroeconomicsView`, and `IndustrySectorView` when `total_tokens > 0` (e.g., `Tokens: 2,410 (in 1,620 / out 790)` with hover tooltip showing thinking tokens if present).
   - Historical runs created before migration `0012` (where token columns are `NULL`) omit the badge cleanly.
 
+### 3.8 CI/CD Branch Promotion Policy (Pipeline Guard)
+
+- Enforce a strict two-stage branch promotion rule in `.github/workflows/ci-gate.yml` via a `Tier 0: Branch Promotion Policy` (`branch-promotion-guard`) job on every `pull_request`:
+  1. **Rule 1 (`local/feature -> dev` only)**: Code changes from local/feature branches can only be merged into `dev` (which triggers `deploy-dev.yml` to Cloud Run DEV).
+  2. **Rule 2 (`dev -> main` only)**: The `main` branch (which triggers `deploy-prod.yml` to Cloud Run PROD) can only receive code changes from `dev`. Any PR targeting `main` from a non-`dev` head branch fails `Tier 0` with exit code `1`.
+
 ---
 
 ## 4. Architecture & Data Flow Constraints

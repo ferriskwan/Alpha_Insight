@@ -40,3 +40,7 @@
   - Tier 2: `uv run mypy backend` (0 issues in 50 files) and `npx.cmd tsc --noEmit` (0 errors) passed.
   - Tier 3: `uv run pytest` (160/160 passed) and `npx.cmd vitest run` (23/23 files, 135/135 tests passed).
   - Generated `Epics/1.2/WALKTHROUGH.md`.
+
+- [x] **8. CI/CD Branch Promotion Policy & `dev` Alignment**
+  - Added `Tier 0: Branch Promotion Policy` (`branch-promotion-guard`) to `.github/workflows/ci-gate.yml` enforcing `feature -> dev` and `dev -> main` only.
+  - Updated `Epics/1.2/PRD.md`, `IMPLEMENTATION_PLAN.md`, `WALKTHROUGH.md`, and added unit test coverage in `tests/backend/test_epic_1_2_ai_cost_optimization.py`.
