@@ -1,8 +1,9 @@
 import React from 'react';
 import { FileText, ExternalLink } from 'lucide-react';
-import { AgentAnalystOutputDTO, AnalystRoleType } from '../../types/api';
+import { AgentAnalystOutputDTO, AnalystRoleType, TokenUsageDTO } from '../../types/api';
 import { RichMarkdown } from './RichMarkdown';
 import { TimelineRunNavigator, RunHistoryItem } from './TimelineRunNavigator';
+import { TokenUsageBadge } from './TokenUsageBadge';
 
 export interface AnalystOutputTabItem {
   role: AnalystRoleType;
@@ -21,6 +22,7 @@ export interface AnalystOutputPanelProps {
     consensus_bias: string;
     executive_summary: string;
     vote_breakdown?: Record<string, string>;
+    token_usage?: TokenUsageDTO | null;
   } | null;
   runs?: RunHistoryItem[];
   onSelectRun?: (runId: number) => void;
@@ -152,13 +154,16 @@ export const AnalystOutputPanel: React.FC<AnalystOutputPanelProps> = ({
 
         {/* Active Tab Metadata Subheader */}
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
-          <div>
-            <div className="text-xs font-bold text-slate-900">{activeTabMeta?.label}</div>
-            <span className="text-[11px] font-mono text-slate-500">
-              {activeRun
-                ? `Run #${activeRun.id} • ${activeRun.model}`
-                : activeTabMeta?.subtitle}
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div>
+              <div className="text-xs font-bold text-slate-900">{activeTabMeta?.label}</div>
+              <span className="text-[11px] font-mono text-slate-500">
+                {activeRun
+                  ? `Run #${activeRun.id} • ${activeRun.model}`
+                  : activeTabMeta?.subtitle}
+              </span>
+            </div>
+            <TokenUsageBadge tokenUsage={activeRun?.token_usage} />
           </div>
 
           {activeTab === 'executive_summary' && activeRun ? (

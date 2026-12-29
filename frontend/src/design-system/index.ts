@@ -18,3 +18,4 @@ export * from './components/FloatingAgentChat';
 export * from './components/RichMarkdown';
 export * from './components/AnalystOutputPanel';
 export * from './components/TimelineRunNavigator';
+export * from './components/TokenUsageBadge';

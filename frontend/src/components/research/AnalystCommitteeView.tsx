@@ -92,6 +92,8 @@ export const AnalystCommitteeView: React.FC<AnalystCommitteeViewProps> = ({
   const [chartTrades, setChartTrades] = useState<TradeRecord[]>([]);
 
   const [running, setRunning] = useState<boolean>(false);
+  const [forceRefresh, setForceRefresh] = useState<boolean>(false);
+  const [reuseNotice, setReuseNotice] = useState<string | null>(null);
   const [loadingInitial, setLoadingInitial] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -274,6 +276,7 @@ export const AnalystCommitteeView: React.FC<AnalystCommitteeViewProps> = ({
   const handleRunCommittee = async () => {
     setRunning(true);
     setErrorMsg(null);
+    setReuseNotice(null);
     try {
       const chosenModelObj = models.find((m) => m.id === selectedModel);
       const provider = chosenModelObj?.provider || 'gemini';
@@ -282,8 +285,17 @@ export const AnalystCommitteeView: React.FC<AnalystCommitteeViewProps> = ({
         provider,
         model: selectedModel,
         lookback_runs: lookbackRuns,
+        force_refresh: forceRefresh,
       });
       setActiveRun(detail);
+      if (detail.reused_today_run) {
+        setReuseNotice(
+          detail.reused_message ||
+            `Reused today's live analysis for ${detail.symbol} (Run #${detail.id}).`
+        );
+      } else {
+        setForceRefresh(false);
+      }
       const newRunSummary: CommitteeRunSummaryDTO = {
         id: detail.id,
         user_id: detail.user_id,
@@ -342,6 +354,14 @@ export const AnalystCommitteeView: React.FC<AnalystCommitteeViewProps> = ({
     } else {
       pills.push('Stock Analysis Workspace');
     }
+    const compactOutputs = (activeRun?.outputs || []).map((out) => ({
+      analyst_role: out.analyst_role,
+      directional_bias: out.directional_bias,
+      confidence_score: out.confidence_score,
+      trend_status: out.trend_status,
+      summary_headline: out.summary_headline,
+      ...(out.analyst_role === activeTab ? { markdown_output: out.markdown_output } : {}),
+    }));
     onContextUpdate({
       symbol: selectedSymbol,
       activeRoute: '/research/committee',
@@ -356,7 +376,7 @@ export const AnalystCommitteeView: React.FC<AnalystCommitteeViewProps> = ({
         consensusConfidence: activeRun?.consensus_confidence || null,
         executiveSummary: activeRun?.executive_summary || null,
         voteBreakdown: activeRun?.vote_breakdown || {},
-        analystOutputs: activeRun?.outputs || [],
+        analystOutputs: compactOutputs,
         pastHistoricalOutputsCount: pastOutputs.length,
       },
     });
@@ -502,8 +522,18 @@ export const AnalystCommitteeView: React.FC<AnalystCommitteeViewProps> = ({
             </select>
           </div>
 
-          {/* Run Action Button */}
-          <div className="flex flex-col justify-end">
+          {/* Run Action Button + Force Refresh Toggle */}
+          <div className="flex flex-col justify-end gap-1">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={forceRefresh}
+                onChange={(e) => setForceRefresh(e.target.checked)}
+                data-testid="committee-force-refresh-checkbox"
+                className="rounded border-slate-300 text-blue-700 cursor-pointer"
+              />
+              <span>Force Refresh (bypass today&apos;s cache)</span>
+            </label>
             <button
               type="button"
               onClick={handleRunCommittee}
@@ -516,6 +546,16 @@ export const AnalystCommitteeView: React.FC<AnalystCommitteeViewProps> = ({
             </button>
           </div>
         </div>
+
+        {reuseNotice && (
+          <div
+            data-testid="committee-reuse-notice"
+            className="p-2 rounded bg-slate-50 border border-slate-200 text-slate-700 text-xs flex items-center gap-2"
+          >
+            <Clock className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+            <span>{reuseNotice}</span>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="p-2.5 rounded bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">

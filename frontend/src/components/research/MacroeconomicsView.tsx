@@ -92,6 +92,8 @@ export const MacroeconomicsView: React.FC<MacroeconomicsViewProps> = ({
   const [intradayCandles, setIntradayCandles] = useState<OhlcvValue[]>([]);
 
   const [running, setRunning] = useState<boolean>(false);
+  const [forceRefresh, setForceRefresh] = useState<boolean>(false);
+  const [reuseNotice, setReuseNotice] = useState<string | null>(null);
   const [loadingInitial, setLoadingInitial] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -160,6 +162,7 @@ export const MacroeconomicsView: React.FC<MacroeconomicsViewProps> = ({
   const handleRunMacroAnalysis = async () => {
     setRunning(true);
     setErrorMsg(null);
+    setReuseNotice(null);
     try {
       const chosenModelObj = models.find((m) => m.id === selectedModel);
       const provider = chosenModelObj?.provider || 'gemini';
@@ -168,9 +171,18 @@ export const MacroeconomicsView: React.FC<MacroeconomicsViewProps> = ({
         provider,
         model: selectedModel,
         lookback_runs: lookbackRuns,
+        force_refresh: forceRefresh,
       });
       setWorkbench(data);
       setSelectedRun(null);
+      if (data.reused_today_run) {
+        setReuseNotice(
+          data.reused_message ||
+            `Reused today's live Macroeconomics analysis (Run #${data.run?.id ?? ''}).`
+        );
+      } else {
+        setForceRefresh(false);
+      }
       apiClient
         .getCommitteeRuns('MACRO', 30)
         .then((runsData) => setRuns(runsData || []))
@@ -225,6 +237,14 @@ export const MacroeconomicsView: React.FC<MacroeconomicsViewProps> = ({
     } else {
       pills.push('Watchlist-Derived Macroeconomics');
     }
+    const compactMacroOutputs = (workbench?.outputs || []).map((out) => ({
+      analyst_role: out.analyst_role,
+      directional_bias: out.directional_bias,
+      confidence_score: out.confidence_score,
+      trend_status: out.trend_status,
+      summary_headline: out.summary_headline,
+      ...(out.analyst_role === activeTab ? { markdown_output: out.markdown_output } : {}),
+    }));
     onContextUpdate({
       symbol: 'MACRO',
       activeRoute: '/research/macro',
@@ -240,7 +260,7 @@ export const MacroeconomicsView: React.FC<MacroeconomicsViewProps> = ({
         watchlistExposure: workbench?.watchlist_exposure || {},
         fxRates: workbench?.fx_rates || [],
         benchmarkSnapshots: workbench?.benchmark_snapshots || [],
-        analystOutputs: workbench?.outputs || [],
+        analystOutputs: compactMacroOutputs,
       },
     });
   }, [benchmarkSymbol, selectedModel, activeTab, workbench, onContextUpdate]);
@@ -357,8 +377,18 @@ export const MacroeconomicsView: React.FC<MacroeconomicsViewProps> = ({
             </select>
           </div>
 
-          {/* Perform Analysis Button */}
-          <div className="flex flex-col justify-end">
+          {/* Perform Analysis Button + Force Refresh Toggle */}
+          <div className="flex flex-col justify-end gap-1">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={forceRefresh}
+                onChange={(e) => setForceRefresh(e.target.checked)}
+                data-testid="macro-force-refresh-checkbox"
+                className="rounded border-slate-300 text-blue-700 cursor-pointer"
+              />
+              <span>Force Refresh (bypass today&apos;s cache)</span>
+            </label>
             <button
               type="button"
               onClick={handleRunMacroAnalysis}
@@ -371,6 +401,16 @@ export const MacroeconomicsView: React.FC<MacroeconomicsViewProps> = ({
             </button>
           </div>
         </div>
+
+        {reuseNotice && (
+          <div
+            data-testid="macro-reuse-notice"
+            className="p-2 rounded bg-slate-50 border border-slate-200 text-slate-700 text-xs flex items-center gap-2"
+          >
+            <Clock className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+            <span>{reuseNotice}</span>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="p-2.5 rounded bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">

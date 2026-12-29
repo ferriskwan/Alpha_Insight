@@ -12,6 +12,7 @@ from typing import Any, Optional
 import httpx
 
 from backend.config import get_settings
+from backend.repositories.sys_repo import AIRuntimeConfig, get_ai_runtime_config
 from backend.schemas.analysis import (
     AnalyzeRequest,
     AnalyzeResponse,
@@ -22,6 +23,7 @@ from backend.schemas.committee import (
     AgentContextualChatResponse,
     DirectionalBiasType,
     ModelOptionItem,
+    TokenUsageDTO,
     TrendStatusType,
 )
 from backend.services.prompt_builder import (
@@ -41,6 +43,97 @@ logger = logging.getLogger(__name__)
 
 BASELINE_PROVIDER = "deterministic"
 BASELINE_MODEL = "quantitative-baseline"
+_DEEP_TIER_ROLES = frozenset({"fundamental", "macro", "macro_us", "macro_apac", "macro_secular"})
+
+
+def _resolve_role_model(
+    role_tag: str,
+    provider: str,
+    requested_model: Optional[str],
+    ai_cfg: AIRuntimeConfig,
+) -> str:
+    """Resolve the model for a role using 2-tier Gemini routing or Kimi override."""
+    settings = get_settings()
+    if provider == BASELINE_PROVIDER or requested_model == BASELINE_MODEL:
+        return BASELINE_MODEL
+    if provider == "kimi":
+        return requested_model or settings.kimi_default_model
+    if role_tag in _DEEP_TIER_ROLES:
+        return requested_model or ai_cfg.deep_model
+    return ai_cfg.fast_model
+
+
+def _extract_gemini_token_usage(response: Any) -> Optional[dict[str, int]]:
+    """Extract prompt, output, thinking, and total token counts from a Google GenAI response."""
+    meta = getattr(response, "usage_metadata", None)
+    if meta is None:
+        return None
+    prompt_t = int(getattr(meta, "prompt_token_count", 0) or 0)
+    output_t = int(getattr(meta, "candidates_token_count", 0) or 0)
+    thinking_t = int(getattr(meta, "thoughts_token_count", 0) or 0)
+    total_t = int(getattr(meta, "total_token_count", 0) or (prompt_t + output_t + thinking_t))
+    if total_t <= 0 and prompt_t <= 0 and output_t <= 0:
+        return None
+    return {
+        "prompt_tokens": prompt_t,
+        "output_tokens": output_t,
+        "thinking_tokens": thinking_t,
+        "total_tokens": total_t,
+    }
+
+
+def _extract_kimi_token_usage(completion: Any) -> Optional[dict[str, int]]:
+    """Extract token counts from an OpenAI-compatible Kimi completion response."""
+    usage = getattr(completion, "usage", None)
+    if usage is None:
+        return None
+    prompt_t = int(getattr(usage, "prompt_tokens", 0) or 0)
+    output_t = int(getattr(usage, "completion_tokens", 0) or 0)
+    total_t = int(getattr(usage, "total_tokens", 0) or (prompt_t + output_t))
+    if total_t <= 0 and prompt_t <= 0 and output_t <= 0:
+        return None
+    return {
+        "prompt_tokens": prompt_t,
+        "output_tokens": output_t,
+        "thinking_tokens": 0,
+        "total_tokens": total_t,
+    }
+
+
+def _aggregate_token_usage(outputs: list[dict[str, Any]]) -> Optional[dict[str, int]]:
+    """Sum token_usage dicts across multiple specialist outputs."""
+    prompt_sum = 0
+    output_sum = 0
+    thinking_sum = 0
+    total_sum = 0
+    found = False
+    for item in outputs:
+        u = item.get("token_usage")
+        if isinstance(u, dict) and int(u.get("total_tokens", 0) or 0) > 0:
+            found = True
+            prompt_sum += int(u.get("prompt_tokens", 0) or 0)
+            output_sum += int(u.get("output_tokens", 0) or 0)
+            thinking_sum += int(u.get("thinking_tokens", 0) or 0)
+            total_sum += int(u.get("total_tokens", 0) or 0)
+    if not found:
+        return None
+    return {
+        "prompt_tokens": prompt_sum,
+        "output_tokens": output_sum,
+        "thinking_tokens": thinking_sum,
+        "total_tokens": total_sum,
+    }
+
+
+def _filter_past_outputs_for_role(
+    past_outputs: list[dict[str, Any]],
+    role_tag: str,
+    max_rows: int = 3,
+) -> list[dict[str, Any]]:
+    """Return only historical outputs matching role_tag to avoid cross-role prompt duplication."""
+    if not past_outputs or max_rows <= 0:
+        return []
+    return [p for p in past_outputs if p.get("analyst_role") == role_tag][:max_rows]
 
 
 def _classify_gemini_fallback_warning(err_str: str) -> str:
@@ -117,8 +210,10 @@ def _call_gemini_sync(
     model: str,
     contents: list[Any],
     use_search_grounding: bool = False,
+    max_output_tokens: Optional[int] = None,
+    thinking_budget: Optional[int] = None,
 ) -> Any:
-    """Invoke Google GenAI synchronously with bounded retry on transient disconnects and SSL fallback."""
+    """Invoke Google GenAI synchronously with bounded retry, output cap, thinking budget, and SSL fallback."""
     from google import genai
     from google.genai import types
 
@@ -127,23 +222,56 @@ def _call_gemini_sync(
     backoff_seconds = max(0.0, float(settings.gemini_retry_backoff_seconds))
     http_timeout = float(settings.gemini_http_timeout_seconds)
 
-    config = (
-        types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())])
-        if use_search_grounding
-        else types.GenerateContentConfig()
-    )
+    def _build_config(include_thinking: bool) -> Any:
+        cfg_kwargs: dict[str, Any] = {}
+        if use_search_grounding:
+            cfg_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+        if max_output_tokens is not None and max_output_tokens > 0:
+            cfg_kwargs["max_output_tokens"] = int(max_output_tokens)
+        if include_thinking and thinking_budget is not None and hasattr(types, "ThinkingConfig"):
+            cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=int(thinking_budget))
+        return types.GenerateContentConfig(**cfg_kwargs)
+
+    include_thinking = thinking_budget is not None
+    config = _build_config(include_thinking=include_thinking)
+
+    def _check_finish_reason(resp: Any) -> Any:
+        try:
+            candidates = getattr(resp, "candidates", None) or []
+            if candidates:
+                reason = str(getattr(candidates[0], "finish_reason", "") or "")
+                if "MAX_TOKENS" in reason.upper():
+                    logger.warning(
+                        "Gemini response for model=%s hit MAX_TOKENS safety ceiling (max_output_tokens=%s).",
+                        model,
+                        max_output_tokens,
+                    )
+        except Exception:
+            pass
+        return resp
 
     for attempt in range(max_retries + 1):
         try:
             client = genai.Client(api_key=api_key)
-            return client.models.generate_content(model=model, contents=contents, config=config)
+            return _check_finish_reason(client.models.generate_content(model=model, contents=contents, config=config))
         except Exception as first_err:
             active_err: Exception = first_err
+            if include_thinking and "thinking" in str(first_err).lower():
+                logger.info(
+                    "Model %s rejected thinking_config (%s); retrying without thinking_config.",
+                    model,
+                    first_err,
+                )
+                include_thinking = False
+                config = _build_config(include_thinking=False)
+                continue
             if "CERTIFICATE_VERIFY_FAILED" in str(first_err) or "SSL" in str(first_err):
                 try:
                     http_opts = types.HttpOptions(httpx_client=httpx.Client(verify=False, timeout=http_timeout))
                     fallback_client = genai.Client(api_key=api_key, http_options=http_opts)
-                    return fallback_client.models.generate_content(model=model, contents=contents, config=config)
+                    return _check_finish_reason(
+                        fallback_client.models.generate_content(model=model, contents=contents, config=config)
+                    )
                 except Exception as ssl_retry_err:
                     active_err = ssl_retry_err
 
@@ -209,9 +337,12 @@ async def _invoke_llm_text(
     domain_metrics: dict[str, Any],
     past_outputs: list[dict[str, Any]],
     use_search_grounding: bool = False,
+    max_output_tokens: Optional[int] = None,
+    thinking_budget: Optional[int] = None,
 ) -> str:
     """Invoke Gemini or Kimi for a specialist prompt and fall back deterministically if offline."""
     settings = get_settings()
+    domain_metrics["_model_used"] = model
     if provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
         return _generate_deterministic_role_report(
             symbol, role_tag, BASELINE_PROVIDER, BASELINE_MODEL, domain_metrics, past_outputs
@@ -227,10 +358,26 @@ async def _invoke_llm_text(
             from openai import AsyncOpenAI
 
             client = AsyncOpenAI(api_key=api_key, base_url=settings.kimi_base_url)
-            completion = await client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": prompt_text}],
-            )
+            req_kwargs: dict[str, Any] = {
+                "model": model,
+                "messages": [{"role": "user", "content": prompt_text}],
+            }
+            if max_output_tokens is not None and max_output_tokens > 0:
+                req_kwargs["max_tokens"] = int(max_output_tokens)
+            completion = await client.chat.completions.create(**req_kwargs)
+            usage = _extract_kimi_token_usage(completion)
+            if usage:
+                domain_metrics["_token_usage"] = usage
+                logger.info(
+                    "LLM token usage [%s/%s role=%s model=%s]: total=%d (in=%d, out=%d)",
+                    provider,
+                    symbol,
+                    role_tag,
+                    model,
+                    usage["total_tokens"],
+                    usage["prompt_tokens"],
+                    usage["output_tokens"],
+                )
             text = completion.choices[0].message.content or ""
             if text.strip():
                 return text
@@ -256,7 +403,23 @@ async def _invoke_llm_text(
             model,
             [prompt_text],
             use_search_grounding,
+            max_output_tokens,
+            thinking_budget,
         )
+        usage = _extract_gemini_token_usage(response)
+        if usage:
+            domain_metrics["_token_usage"] = usage
+            logger.info(
+                "LLM token usage [gemini/%s role=%s model=%s grounding=%s]: total=%d (in=%d, out=%d, think=%d)",
+                symbol,
+                role_tag,
+                model,
+                use_search_grounding,
+                usage["total_tokens"],
+                usage["prompt_tokens"],
+                usage["output_tokens"],
+                usage["thinking_tokens"],
+            )
         text = getattr(response, "text", None) or ""
         if use_search_grounding:
             g_links = _extract_grounding_links_from_response(response)
@@ -632,6 +795,8 @@ def parse_structured_analyst_output(
 
     # Merge any Google Search grounding links with inline Markdown citations
     merged_metrics = dict(domain_metrics or {})
+    token_usage = merged_metrics.pop("_token_usage", None)
+    model_used = merged_metrics.pop("_model_used", None)
     existing_links = list(merged_metrics.get("grounding_links") or [])
     inline_links = _extract_inline_markdown_links(markdown_body)
     seen_uris = {str(item.get("uri")) for item in existing_links if isinstance(item, dict) and item.get("uri")}
@@ -653,6 +818,8 @@ def parse_structured_analyst_output(
         "markdown_output": markdown_body,
         "structured_metrics": merged_metrics,
         "referenced_output_ids": referenced_ids,
+        "token_usage": token_usage,
+        "model_used": model_used,
     }
 
 
@@ -665,69 +832,96 @@ async def run_committee_orchestration(
     macro_context: dict[str, Any],
     risk_context: dict[str, Any],
     past_outputs: list[dict[str, Any]],
+    ai_config: Optional[AIRuntimeConfig] = None,
+    use_fresh_macro_cache: bool = False,
+    lookback_runs: int = 3,
 ) -> dict[str, Any]:
     """Execute the 4 segregated analysts concurrently, then synthesize the Executive Summary."""
     settings = get_settings()
+    ai_cfg = ai_config or get_ai_runtime_config(None)
     clean_symbol = symbol.upper().strip()
     clean_provider = provider.lower().strip() if provider else "gemini"
     if clean_provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
         clean_provider = BASELINE_PROVIDER
         resolved_model = BASELINE_MODEL
     else:
-        resolved_model = model or (
-            settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
-        )
+        resolved_model = model or (settings.kimi_default_model if clean_provider == "kimi" else ai_cfg.deep_model)
 
     tech_ctx = dict(technical_context)
     fund_ctx = dict(fundamental_context)
     macro_ctx = dict(macro_context)
     risk_ctx = dict(risk_context)
 
-    tech_prompt = build_technical_analyst_prompt(clean_symbol, tech_ctx, past_outputs)
-    fund_prompt = build_fundamental_analyst_prompt(clean_symbol, fund_ctx, past_outputs)
-    macro_prompt = build_macro_strategist_prompt(clean_symbol, macro_ctx, past_outputs)
-    risk_prompt = build_risk_manager_prompt(clean_symbol, risk_ctx, past_outputs)
+    tech_past = _filter_past_outputs_for_role(past_outputs, "technical", lookback_runs)
+    fund_past = _filter_past_outputs_for_role(past_outputs, "fundamental", lookback_runs)
+    macro_past = _filter_past_outputs_for_role(past_outputs, "macro", lookback_runs)
+    risk_past = _filter_past_outputs_for_role(past_outputs, "risk", lookback_runs)
+    exec_past = _filter_past_outputs_for_role(past_outputs, "executive_summary", lookback_runs)
+
+    tech_prompt = build_technical_analyst_prompt(clean_symbol, tech_ctx, tech_past)
+    fund_prompt = build_fundamental_analyst_prompt(clean_symbol, fund_ctx, fund_past)
+    macro_prompt = build_macro_strategist_prompt(
+        clean_symbol,
+        macro_ctx,
+        macro_past,
+        use_cached_macro_only=use_fresh_macro_cache,
+    )
+    risk_prompt = build_risk_manager_prompt(clean_symbol, risk_ctx, risk_past)
+
+    tech_model = _resolve_role_model("technical", clean_provider, resolved_model, ai_cfg)
+    fund_model = _resolve_role_model("fundamental", clean_provider, resolved_model, ai_cfg)
+    macro_model = _resolve_role_model("macro", clean_provider, resolved_model, ai_cfg)
+    risk_model = _resolve_role_model("risk", clean_provider, resolved_model, ai_cfg)
+    exec_model = _resolve_role_model("executive_summary", clean_provider, resolved_model, ai_cfg)
 
     tech_raw, fund_raw, macro_raw, risk_raw = await asyncio.gather(
         _invoke_llm_text(
             tech_prompt,
             clean_provider,
-            resolved_model,
+            tech_model,
             clean_symbol,
             "technical",
             tech_ctx,
-            past_outputs,
+            tech_past,
             use_search_grounding=False,
+            max_output_tokens=ai_cfg.max_output_tokens_specialist,
+            thinking_budget=ai_cfg.thinking_budget_fast,
         ),
         _invoke_llm_text(
             fund_prompt,
             clean_provider,
-            resolved_model,
+            fund_model,
             clean_symbol,
             "fundamental",
             fund_ctx,
-            past_outputs,
+            fund_past,
             use_search_grounding=True,
+            max_output_tokens=ai_cfg.max_output_tokens_specialist,
+            thinking_budget=ai_cfg.thinking_budget_deep,
         ),
         _invoke_llm_text(
             macro_prompt,
             clean_provider,
-            resolved_model,
+            macro_model,
             clean_symbol,
             "macro",
             macro_ctx,
-            past_outputs,
-            use_search_grounding=True,
+            macro_past,
+            use_search_grounding=not use_fresh_macro_cache,
+            max_output_tokens=ai_cfg.max_output_tokens_specialist,
+            thinking_budget=ai_cfg.thinking_budget_deep,
         ),
         _invoke_llm_text(
             risk_prompt,
             clean_provider,
-            resolved_model,
+            risk_model,
             clean_symbol,
             "risk",
             risk_ctx,
-            past_outputs,
+            risk_past,
             use_search_grounding=False,
+            max_output_tokens=ai_cfg.max_output_tokens_specialist,
+            thinking_budget=ai_cfg.thinking_budget_fast,
         ),
     )
 
@@ -736,34 +930,31 @@ async def run_committee_orchestration(
     macro_parsed = parse_structured_analyst_output(macro_raw, "macro", clean_symbol, macro_ctx, past_outputs)
     risk_parsed = parse_structured_analyst_output(risk_raw, "risk", clean_symbol, risk_ctx, past_outputs)
 
+    # Headline-only map for Executive Summary to avoid re-ingesting full specialist markdown bodies
     four_outputs_map = {
         "technical": {
             "directional_bias": tech_parsed["directional_bias"],
             "confidence_score": tech_parsed["confidence_score"],
             "trend_status": tech_parsed["trend_status"],
             "summary_headline": tech_parsed["summary_headline"],
-            "markdown_output": tech_parsed["markdown_output"],
         },
         "fundamental": {
             "directional_bias": fund_parsed["directional_bias"],
             "confidence_score": fund_parsed["confidence_score"],
             "trend_status": fund_parsed["trend_status"],
             "summary_headline": fund_parsed["summary_headline"],
-            "markdown_output": fund_parsed["markdown_output"],
         },
         "macro": {
             "directional_bias": macro_parsed["directional_bias"],
             "confidence_score": macro_parsed["confidence_score"],
             "trend_status": macro_parsed["trend_status"],
             "summary_headline": macro_parsed["summary_headline"],
-            "markdown_output": macro_parsed["markdown_output"],
         },
         "risk": {
             "directional_bias": risk_parsed["directional_bias"],
             "confidence_score": risk_parsed["confidence_score"],
             "trend_status": risk_parsed["trend_status"],
             "summary_headline": risk_parsed["summary_headline"],
-            "markdown_output": risk_parsed["markdown_output"],
         },
     }
 
@@ -779,16 +970,18 @@ async def run_committee_orchestration(
         "latest_close": tech_ctx.get("latest_close"),
         "sma_30": tech_ctx.get("sma_30"),
     }
-    exec_prompt = build_executive_summary_prompt(clean_symbol, four_outputs_map, past_outputs)
+    exec_prompt = build_executive_summary_prompt(clean_symbol, four_outputs_map, exec_past)
     exec_raw = await _invoke_llm_text(
         exec_prompt,
         clean_provider,
-        resolved_model,
+        exec_model,
         clean_symbol,
         "executive_summary",
         exec_metrics,
-        past_outputs,
+        exec_past,
         use_search_grounding=False,
+        max_output_tokens=ai_cfg.max_output_tokens_summary,
+        thinking_budget=ai_cfg.thinking_budget_fast,
     )
     exec_parsed = parse_structured_analyst_output(
         exec_raw,
@@ -805,6 +998,13 @@ async def run_committee_orchestration(
         or risk_ctx.get("fallback_warning")
         or exec_metrics.get("fallback_warning")
     )
+    all_outputs = [
+        exec_parsed,
+        tech_parsed,
+        fund_parsed,
+        macro_parsed,
+        risk_parsed,
+    ]
     return {
         "symbol": clean_symbol,
         "provider": clean_provider,
@@ -814,13 +1014,8 @@ async def run_committee_orchestration(
         "executive_summary": exec_parsed["markdown_output"],
         "vote_breakdown": vote_breakdown,
         "fallback_warning": fallback_warning,
-        "outputs": [
-            exec_parsed,
-            tech_parsed,
-            fund_parsed,
-            macro_parsed,
-            risk_parsed,
-        ],
+        "token_usage": _aggregate_token_usage(all_outputs),
+        "outputs": all_outputs,
     }
 
 
@@ -832,18 +1027,19 @@ async def run_macro_workbench_orchestration(
     fx_rates: list[dict[str, Any]],
     benchmark_snapshots: list[dict[str, Any]],
     past_outputs: list[dict[str, Any]],
+    ai_config: Optional[AIRuntimeConfig] = None,
+    lookback_runs: int = 3,
 ) -> dict[str, Any]:
     """Execute the 3 Watchlist-derived [Macroeconomics] specialist tabs with mandatory search grounding."""
     settings = get_settings()
+    ai_cfg = ai_config or get_ai_runtime_config(None)
     clean_symbol = (benchmark_symbol or "^SPX").upper().strip()
     clean_provider = provider.lower().strip() if provider else "gemini"
     if clean_provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
         clean_provider = BASELINE_PROVIDER
         resolved_model = BASELINE_MODEL
     else:
-        resolved_model = model or (
-            settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
-        )
+        resolved_model = model or (settings.kimi_default_model if clean_provider == "kimi" else ai_cfg.deep_model)
 
     base_metrics = {
         "benchmark_symbol": clean_symbol,
@@ -855,14 +1051,16 @@ async def run_macro_workbench_orchestration(
     apac_ctx = dict(base_metrics)
     sec_ctx = dict(base_metrics)
 
-    us_prompt = build_macro_dimension_prompt(
-        "macro_us", watchlist_exposure, fx_rates, benchmark_snapshots, past_outputs
-    )
+    us_past = _filter_past_outputs_for_role(past_outputs, "macro_us", lookback_runs)
+    apac_past = _filter_past_outputs_for_role(past_outputs, "macro_apac", lookback_runs)
+    sec_past = _filter_past_outputs_for_role(past_outputs, "macro_secular", lookback_runs)
+
+    us_prompt = build_macro_dimension_prompt("macro_us", watchlist_exposure, fx_rates, benchmark_snapshots, us_past)
     apac_prompt = build_macro_dimension_prompt(
-        "macro_apac", watchlist_exposure, fx_rates, benchmark_snapshots, past_outputs
+        "macro_apac", watchlist_exposure, fx_rates, benchmark_snapshots, apac_past
     )
     sec_prompt = build_macro_dimension_prompt(
-        "macro_secular", watchlist_exposure, fx_rates, benchmark_snapshots, past_outputs
+        "macro_secular", watchlist_exposure, fx_rates, benchmark_snapshots, sec_past
     )
 
     us_raw, apac_raw, sec_raw = await asyncio.gather(
@@ -873,8 +1071,10 @@ async def run_macro_workbench_orchestration(
             "MACRO",
             "macro_us",
             us_ctx,
-            past_outputs,
+            us_past,
             use_search_grounding=True,
+            max_output_tokens=ai_cfg.max_output_tokens_specialist,
+            thinking_budget=ai_cfg.thinking_budget_deep,
         ),
         _invoke_llm_text(
             apac_prompt,
@@ -883,8 +1083,10 @@ async def run_macro_workbench_orchestration(
             "MACRO",
             "macro_apac",
             apac_ctx,
-            past_outputs,
+            apac_past,
             use_search_grounding=True,
+            max_output_tokens=ai_cfg.max_output_tokens_specialist,
+            thinking_budget=ai_cfg.thinking_budget_deep,
         ),
         _invoke_llm_text(
             sec_prompt,
@@ -893,14 +1095,16 @@ async def run_macro_workbench_orchestration(
             "MACRO",
             "macro_secular",
             sec_ctx,
-            past_outputs,
+            sec_past,
             use_search_grounding=True,
+            max_output_tokens=ai_cfg.max_output_tokens_specialist,
+            thinking_budget=ai_cfg.thinking_budget_deep,
         ),
     )
 
-    us_parsed = parse_structured_analyst_output(us_raw, "macro_us", "MACRO", us_ctx, past_outputs)
-    apac_parsed = parse_structured_analyst_output(apac_raw, "macro_apac", "MACRO", apac_ctx, past_outputs)
-    sec_parsed = parse_structured_analyst_output(sec_raw, "macro_secular", "MACRO", sec_ctx, past_outputs)
+    us_parsed = parse_structured_analyst_output(us_raw, "macro_us", "MACRO", us_ctx, us_past)
+    apac_parsed = parse_structured_analyst_output(apac_raw, "macro_apac", "MACRO", apac_ctx, apac_past)
+    sec_parsed = parse_structured_analyst_output(sec_raw, "macro_secular", "MACRO", sec_ctx, sec_past)
 
     votes = {
         "macro_us": us_parsed["directional_bias"],
@@ -961,6 +1165,12 @@ async def run_macro_workbench_orchestration(
     fallback_warning = (
         us_ctx.get("fallback_warning") or apac_ctx.get("fallback_warning") or sec_ctx.get("fallback_warning")
     )
+    all_outputs = [
+        us_parsed,
+        apac_parsed,
+        sec_parsed,
+        overview_parsed,
+    ]
     return {
         "symbol": "MACRO",
         "provider": clean_provider,
@@ -970,28 +1180,32 @@ async def run_macro_workbench_orchestration(
         "executive_summary": consolidated_md,
         "vote_breakdown": votes,
         "fallback_warning": fallback_warning,
-        "outputs": [
-            us_parsed,
-            apac_parsed,
-            sec_parsed,
-            overview_parsed,
-        ],
+        "token_usage": _aggregate_token_usage(all_outputs),
+        "outputs": all_outputs,
     }
 
 
 async def run_contextual_agent_chat(
     request: AgentContextualChatRequest,
+    ai_config: Optional[AIRuntimeConfig] = None,
 ) -> AgentContextualChatResponse:
     """Execute interactive multi-turn Q&A grounded in the displayed screen context."""
     settings = get_settings()
+    ai_cfg = ai_config or get_ai_runtime_config(None)
     provider = request.provider.lower().strip()
-    model = request.model or (settings.kimi_default_model if provider == "kimi" else settings.gemini_default_model)
+    if provider == "kimi":
+        model = request.model or settings.kimi_default_model
+    elif request.model and request.model != ai_cfg.deep_model:
+        model = request.model
+    else:
+        model = ai_cfg.fast_model
     msg_dicts = [{"role": m.role, "content": m.content} for m in request.messages]
     prompt_text = build_contextual_chat_prompt(
         messages=msg_dicts,
         symbol=request.symbol,
         active_route=request.active_route,
         displayed_context=request.displayed_context,
+        max_turns=ai_cfg.chat_max_turns,
     )
 
     latest_question = request.messages[-1].content if request.messages else ""
@@ -1004,7 +1218,9 @@ async def run_contextual_agent_chat(
             completion = await client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": prompt_text}],
+                max_tokens=ai_cfg.max_output_tokens_chat,
             )
+            usage = _extract_kimi_token_usage(completion)
             reply_text = completion.choices[0].message.content or ""
             if reply_text.strip():
                 return AgentContextualChatResponse(
@@ -1013,6 +1229,7 @@ async def run_contextual_agent_chat(
                     model=model,
                     symbol=request.symbol,
                     active_route=request.active_route,
+                    token_usage=TokenUsageDTO(**usage) if usage else None,
                 )
         except Exception as exc:
             logger.warning("Kimi contextual chat fallback: %s", exc)
@@ -1024,7 +1241,10 @@ async def run_contextual_agent_chat(
                 model,
                 [prompt_text],
                 False,
+                ai_cfg.max_output_tokens_chat,
+                ai_cfg.thinking_budget_fast,
             )
+            usage = _extract_gemini_token_usage(response)
             reply_text = getattr(response, "text", None) or ""
             if reply_text.strip():
                 return AgentContextualChatResponse(
@@ -1033,6 +1253,7 @@ async def run_contextual_agent_chat(
                     model=model,
                     symbol=request.symbol,
                     active_route=request.active_route,
+                    token_usage=TokenUsageDTO(**usage) if usage else None,
                 )
         except Exception as exc:
             logger.warning("Gemini contextual chat fallback: %s", exc)
@@ -1114,7 +1335,27 @@ async def _run_gemini_analysis(
             except Exception as b64_err:
                 logger.warning("Failed to decode chartScreenshot base64: %s", b64_err)
 
-        response = await asyncio.to_thread(_call_gemini_sync, api_key, model, contents, True)
+        ai_cfg = get_ai_runtime_config(None)
+        needs_grounding = True
+        if request.modules is not None:
+            if isinstance(request.modules, dict):
+                needs_grounding = bool(
+                    request.modules.get("newsScan", False)
+                    or request.modules.get("secularIndustry", False)
+                    or request.modules.get("fundamental", False)
+                )
+            else:
+                needs_grounding = bool(getattr(request.modules, "fundamental", False))
+
+        response = await asyncio.to_thread(
+            _call_gemini_sync,
+            api_key,
+            model,
+            contents,
+            needs_grounding,
+            ai_cfg.max_output_tokens_specialist,
+            ai_cfg.thinking_budget_deep if needs_grounding else ai_cfg.thinking_budget_fast,
+        )
 
         markdown = response.text or ""
         grounding_links: list[GroundingChunkItem] = []
@@ -1327,15 +1568,17 @@ def _synthesize_portfolio_commentary_with_gemini(
     symbols: list[str],
     analyst_insights: dict[str, str],
     fallback_commentaries: dict[str, dict[str, str]],
-) -> tuple[Optional[dict[str, dict[str, str]]], Optional[str], str]:
+    ai_config: Optional[AIRuntimeConfig] = None,
+) -> tuple[Optional[dict[str, dict[str, str]]], Optional[str], str, Optional[dict[str, int]]]:
     """Invoke Google Gemini synchronously to synthesize 4-quadrant portfolio executive commentary."""
     import json
 
     settings = get_settings()
-    model = settings.gemini_default_model or "gemini-4-neon"
+    ai_cfg = ai_config or get_ai_runtime_config(None)
+    model = ai_cfg.fast_model
     api_key = settings.gemini_api_key
     if not api_key:
-        return None, "Gemini API key is not configured. Operating in deterministic fallback mode.", model
+        return None, "Gemini API key is not configured. Operating in deterministic fallback mode.", model, None
 
     holdings_str = ", ".join(symbols) if symbols else "None"
     insights_lines = "\n".join(f"- {role}: {text}" for role, text in analyst_insights.items()) or "- None available"
@@ -1359,7 +1602,15 @@ def _synthesize_portfolio_commentary_with_gemini(
     )
 
     try:
-        response = _call_gemini_sync(api_key, model, [prompt], use_search_grounding=False)
+        response = _call_gemini_sync(
+            api_key,
+            model,
+            [prompt],
+            use_search_grounding=False,
+            max_output_tokens=ai_cfg.max_output_tokens_summary,
+            thinking_budget=ai_cfg.thinking_budget_fast,
+        )
+        token_usage = _extract_gemini_token_usage(response)
         raw_text = (getattr(response, "text", None) or "").strip()
         if not raw_text:
             raise ValueError("Empty response returned by Gemini.")
@@ -1395,10 +1646,10 @@ def _synthesize_portfolio_commentary_with_gemini(
             else:
                 merged[key] = dict(fb)
 
-        return merged, None, model
+        return merged, None, model, token_usage
     except Exception as exc:
         logger.warning("Gemini portfolio overview commentary fell back to deterministic rules: %s", exc)
-        return None, _classify_gemini_fallback_warning(str(exc)), model
+        return None, _classify_gemini_fallback_warning(str(exc)), model, None
 
 
 def generate_portfolio_overview_commentary(
@@ -1613,7 +1864,8 @@ def generate_portfolio_overview_commentary(
     fallback_warning_msg: Optional[str] = None
 
     if invoke_llm:
-        live_commentaries, live_warning, resolved_model = _synthesize_portfolio_commentary_with_gemini(
+        ai_cfg = get_ai_runtime_config(db)
+        live_commentaries, live_warning, resolved_model, live_usage = _synthesize_portfolio_commentary_with_gemini(
             target_ccy=target_ccy,
             target_date=target_date,
             kpis={
@@ -1630,6 +1882,7 @@ def generate_portfolio_overview_commentary(
             symbols=symbols,
             analyst_insights=analyst_insights,
             fallback_commentaries=deterministic_commentaries,
+            ai_config=ai_cfg,
         )
         if live_commentaries is not None:
             final_commentaries = live_commentaries
@@ -1655,6 +1908,10 @@ def generate_portfolio_overview_commentary(
                         "as_of_date": target_date,
                         "commentaries": live_commentaries,
                     },
+                    prompt_tokens=live_usage.get("prompt_tokens") if live_usage else None,
+                    output_tokens=live_usage.get("output_tokens") if live_usage else None,
+                    thinking_tokens=live_usage.get("thinking_tokens") if live_usage else None,
+                    total_tokens=live_usage.get("total_tokens") if live_usage else None,
                     created_at=datetime.now(timezone.utc),
                 )
                 db.add(run_row)
@@ -1688,18 +1945,18 @@ async def run_sector_committee_orchestration(
     sector_metrics: Optional[dict[str, Any]] = None,
     news_items: Optional[list[dict[str, Any]]] = None,
     past_outputs: Optional[list[dict[str, Any]]] = None,
+    ai_config: Optional[AIRuntimeConfig] = None,
 ) -> dict[str, Any]:
     """Execute the 4 segregated Sector Committee analyst roles + Executive Summary."""
     settings = get_settings()
+    ai_cfg = ai_config or get_ai_runtime_config(None)
     clean_symbol = (symbol or "XLK").upper().strip()
     clean_provider = provider.lower().strip() if provider else "gemini"
     if clean_provider == BASELINE_PROVIDER or model == BASELINE_MODEL:
         clean_provider = BASELINE_PROVIDER
         resolved_model = BASELINE_MODEL
     else:
-        resolved_model = model or (
-            settings.kimi_default_model if clean_provider == "kimi" else settings.gemini_default_model
-        )
+        resolved_model = model or (settings.kimi_default_model if clean_provider == "kimi" else ai_cfg.deep_model)
     sector_metrics = sector_metrics or {}
     news_items = news_items or []
     past_outputs = past_outputs or []
@@ -1723,46 +1980,61 @@ async def run_sector_committee_orchestration(
     macro_ctx = dict(sector_metrics)
     risk_ctx = dict(sector_metrics)
 
+    tech_model = _resolve_role_model("technical", clean_provider, resolved_model, ai_cfg)
+    fund_model = _resolve_role_model("fundamental", clean_provider, resolved_model, ai_cfg)
+    macro_model = _resolve_role_model("macro", clean_provider, resolved_model, ai_cfg)
+    risk_model = _resolve_role_model("risk", clean_provider, resolved_model, ai_cfg)
+    exec_model = _resolve_role_model("executive_summary", clean_provider, resolved_model, ai_cfg)
+    needs_news_grounding = len(news_items) == 0
+
     tech_raw, fund_raw, macro_raw, risk_raw = await asyncio.gather(
         _invoke_llm_text(
             tech_prompt,
             clean_provider,
-            resolved_model,
+            tech_model,
             clean_symbol,
             "technical",
             tech_ctx,
             past_outputs,
-            use_search_grounding=True,
+            use_search_grounding=False,
+            max_output_tokens=ai_cfg.max_output_tokens_specialist,
+            thinking_budget=ai_cfg.thinking_budget_fast,
         ),
         _invoke_llm_text(
             fund_prompt,
             clean_provider,
-            resolved_model,
+            fund_model,
             clean_symbol,
             "fundamental",
             fund_ctx,
             past_outputs,
-            use_search_grounding=True,
+            use_search_grounding=needs_news_grounding,
+            max_output_tokens=ai_cfg.max_output_tokens_specialist,
+            thinking_budget=ai_cfg.thinking_budget_deep,
         ),
         _invoke_llm_text(
             macro_prompt,
             clean_provider,
-            resolved_model,
+            macro_model,
             clean_symbol,
             "macro",
             macro_ctx,
             past_outputs,
-            use_search_grounding=True,
+            use_search_grounding=needs_news_grounding,
+            max_output_tokens=ai_cfg.max_output_tokens_specialist,
+            thinking_budget=ai_cfg.thinking_budget_deep,
         ),
         _invoke_llm_text(
             risk_prompt,
             clean_provider,
-            resolved_model,
+            risk_model,
             clean_symbol,
             "risk",
             risk_ctx,
             past_outputs,
-            use_search_grounding=True,
+            use_search_grounding=False,
+            max_output_tokens=ai_cfg.max_output_tokens_specialist,
+            thinking_budget=ai_cfg.thinking_budget_fast,
         ),
     )
 
@@ -1791,12 +2063,14 @@ async def run_sector_committee_orchestration(
     exec_raw = await _invoke_llm_text(
         exec_prompt,
         clean_provider,
-        resolved_model,
+        exec_model,
         clean_symbol,
         "executive_summary",
         exec_ctx,
         past_outputs,
         use_search_grounding=False,
+        max_output_tokens=ai_cfg.max_output_tokens_summary,
+        thinking_budget=ai_cfg.thinking_budget_fast,
     )
     exec_parsed = parse_structured_analyst_output(exec_raw, "executive_summary", clean_symbol, exec_ctx, past_outputs)
 
@@ -1808,6 +2082,13 @@ async def run_sector_committee_orchestration(
         or exec_ctx.get("fallback_warning")
     )
 
+    all_outputs = [
+        exec_parsed,
+        tech_parsed,
+        fund_parsed,
+        macro_parsed,
+        risk_parsed,
+    ]
     return {
         "symbol": clean_symbol,
         "sector_name": sector_name,
@@ -1817,13 +2098,8 @@ async def run_sector_committee_orchestration(
         "consensus_confidence": exec_parsed["confidence_score"],
         "executive_summary": exec_parsed["markdown_output"],
         "vote_breakdown": vote_breakdown,
-        "outputs": [
-            exec_parsed,
-            tech_parsed,
-            fund_parsed,
-            macro_parsed,
-            risk_parsed,
-        ],
+        "outputs": all_outputs,
         "news_sources": news_items,
         "fallback_warning": fallback_warning,
+        "token_usage": _aggregate_token_usage(all_outputs),
     }
