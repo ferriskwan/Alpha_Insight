@@ -408,3 +408,15 @@ def test_committee_daily_reuse_guard_and_force_refresh(
         assert d2["reused_today_run"] is False
         assert d2["token_usage"]["total_tokens"] == 1380
         assert orch_called["count"] == 1
+
+
+def test_ci_gate_enforces_dev_to_main_branch_promotion_policy() -> None:
+    """Verify ci-gate.yml includes Tier 0 branch promotion guard restricting main merges to dev only."""
+    from pathlib import Path
+
+    ci_gate = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci-gate.yml"
+    content = ci_gate.read_text(encoding="utf-8")
+    assert "branch-promotion-guard:" in content
+    assert "Tier 0: Branch Promotion Policy" in content
+    assert '[ "${BASE_REF}" = "main" ] && [ "${HEAD_REF}" != "dev" ]' in content
+    assert '[ "${BASE_REF}" = "dev" ] && [ "${HEAD_REF}" = "main" ]' in content

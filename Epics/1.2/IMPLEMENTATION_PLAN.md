@@ -122,6 +122,14 @@
   - Render `<TokenUsageBadge tokenUsage={committeeData?.token_usage} />` in the sector committee run header.
   - Prune `onContextUpdate` payload from full `res` down to `{ symbol, sector_name, consensus_bias, consensus_confidence, executive_summary, vote_breakdown, outputs: compactOutputs }`.
 
+### 1.7 CI/CD Branch Promotion Guard
+- **`.github/workflows/ci-gate.yml`**:
+  - Add `branch-promotion-guard` (`Tier 0: Branch Promotion Policy`) job triggered on `pull_request`.
+  - Reject any PR where `github.base_ref == "main"` and `github.head_ref != "dev"`.
+  - Reject any PR where `github.base_ref == "dev"` and `github.head_ref == "main"`.
+- **`tests/backend/test_epic_1_2_ai_cost_optimization.py`**:
+  - Add unit test verifying `.github/workflows/ci-gate.yml` defines `branch-promotion-guard` enforcing `dev -> main` only.
+
 ---
 
 ## 2. Skill Allocation
