@@ -544,6 +544,10 @@ class AgentCommitteeRun(Base):
     consensus_confidence: Mapped[int] = mapped_column(Integer, server_default="50", nullable=False)
     executive_summary: Mapped[str] = mapped_column(Text, nullable=False)
     vote_breakdown: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    prompt_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    thinking_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.current_timestamp(),
@@ -574,6 +578,11 @@ class AgentAnalystOutput(Base):
     markdown_output: Mapped[str] = mapped_column(Text, nullable=False)
     structured_metrics: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON, nullable=True)
     referenced_output_ids: Mapped[Optional[list[int]]] = mapped_column(JSON, nullable=True)
+    prompt_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    thinking_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    model_used: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.current_timestamp(),

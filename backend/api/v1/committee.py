@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.db.session import get_db_session as get_db
 from backend.dependencies import get_current_user_optional
-from backend.repositories import committee_repo
+from backend.repositories import committee_repo, sys_repo
 from backend.schemas.auth import UserProfileResponse
 from backend.schemas.committee import (
     AgentAnalystOutputResponse,
@@ -23,6 +23,7 @@ from backend.schemas.committee import (
     MacroWorkbenchResponse,
     ModelOptionItem,
     StoredChatMessageResponse,
+    TokenUsageDTO,
     WatchlistIndexSnapshotItem,
 )
 from backend.services.agent_orchestrator import (
@@ -33,6 +34,11 @@ from backend.services.agent_orchestrator import (
 )
 
 router = APIRouter()
+
+
+def _to_token_usage_dto(row: object) -> Optional[TokenUsageDTO]:
+    usage = committee_repo.serialize_token_usage(row)
+    return TokenUsageDTO(**usage) if usage else None
 
 
 @router.get("/models", response_model=list[ModelOptionItem])
@@ -56,6 +62,51 @@ async def execute_committee_run(
             detail="Symbol must not be empty.",
         )
 
+    # 0. Load runtime AI cost configuration and check same-day live run reuse guard
+    ai_cfg = sys_repo.get_ai_runtime_config(db)
+    if ai_cfg.daily_reuse_enabled and not payload.force_refresh:
+        existing_today = committee_repo.find_today_live_run(db=db, symbol=clean_symbol)
+        if existing_today is not None:
+            found = committee_repo.get_committee_run_by_id(db=db, run_id=existing_today.id)
+            if found is not None:
+                reused_run, reused_outputs = found
+                contexts = committee_repo.build_domain_contexts_for_symbol(
+                    db=db,
+                    symbol=clean_symbol,
+                    user_id=user_id,
+                )
+                all_for_sym = committee_repo.list_analyst_outputs(db=db, symbol=clean_symbol, limit=30)
+                past_for_run = [
+                    AgentAnalystOutputResponse.model_validate(item)
+                    for item in all_for_sym
+                    if int(item["run_id"]) < reused_run.id
+                ]
+                return CommitteeRunDetailResponse(
+                    id=reused_run.id,
+                    user_id=reused_run.user_id,
+                    symbol=reused_run.symbol,
+                    provider=reused_run.provider,
+                    model=reused_run.model,
+                    consensus_bias=reused_run.consensus_bias,  # type: ignore[arg-type]
+                    consensus_confidence=reused_run.consensus_confidence,
+                    executive_summary=reused_run.executive_summary,
+                    vote_breakdown=reused_run.vote_breakdown or {},
+                    created_at=reused_run.created_at,
+                    token_usage=_to_token_usage_dto(reused_run),
+                    reused_today_run=True,
+                    reused_message=(
+                        f"Reused today's live analysis for {clean_symbol} (Run #{reused_run.id}). "
+                        f"Enable Force Refresh to execute a new run."
+                    ),
+                    outputs=[
+                        AgentAnalystOutputResponse.model_validate(committee_repo.serialize_analyst_output(r))
+                        for r in reused_outputs
+                    ],
+                    chart_candles=contexts["chart_candles"],
+                    chart_trades=contexts["chart_trades"],
+                    past_outputs=past_for_run,
+                )
+
     # 1. Query historical analyst outputs across all 4 roles for trend/reversal evaluation
     past_outputs = committee_repo.get_past_outputs_for_symbol(
         db=db,
@@ -70,6 +121,11 @@ async def execute_committee_run(
         user_id=user_id,
     )
 
+    use_fresh_macro_cache = committee_repo.has_fresh_live_macro_run(
+        db=db,
+        ttl_hours=ai_cfg.macro_cache_ttl_hours,
+    )
+
     # 3. Run concurrent 4-analyst orchestration + Executive Summary synthesis
     orchestration_result = await run_committee_orchestration(
         symbol=clean_symbol,
@@ -80,6 +136,9 @@ async def execute_committee_run(
         macro_context=contexts["macro_context"],
         risk_context=contexts["risk_context"],
         past_outputs=past_outputs,
+        ai_config=ai_cfg,
+        use_fresh_macro_cache=use_fresh_macro_cache,
+        lookback_runs=payload.lookback_runs,
     )
 
     # 4. Persist committee run and all 5 output rows
@@ -105,6 +164,7 @@ async def execute_committee_run(
         executive_summary=run_row.executive_summary,
         vote_breakdown=run_row.vote_breakdown or {},
         created_at=run_row.created_at,
+        token_usage=_to_token_usage_dto(run_row),
         outputs=serialized_outputs,
         chart_candles=contexts["chart_candles"],
         chart_trades=contexts["chart_trades"],
@@ -133,6 +193,7 @@ def get_committee_runs_list(
             executive_summary=r.executive_summary,
             vote_breakdown=r.vote_breakdown or {},
             created_at=r.created_at,
+            token_usage=_to_token_usage_dto(r),
         )
         for r in rows
     ]
@@ -175,6 +236,7 @@ def get_committee_run_detail(
         executive_summary=run_row.executive_summary,
         vote_breakdown=run_row.vote_breakdown or {},
         created_at=run_row.created_at,
+        token_usage=_to_token_usage_dto(run_row),
         outputs=[
             AgentAnalystOutputResponse.model_validate(committee_repo.serialize_analyst_output(r)) for r in output_rows
         ],
@@ -210,7 +272,8 @@ async def execute_contextual_chat(
     user: Optional[UserProfileResponse] = Depends(get_current_user_optional),
 ) -> AgentContextualChatResponse:
     """Interactive multi-turn Q&A endpoint for the Chat Session window with DB persistence."""
-    response = await run_contextual_agent_chat(payload)
+    ai_cfg = sys_repo.get_ai_runtime_config(db)
+    response = await run_contextual_agent_chat(payload, ai_config=ai_cfg)
     user_id = user.id if user else 1
     clean_symbol = (payload.symbol or str(payload.displayed_context.get("symbol") or "AAPL")).strip().upper()
     raw_run_id = payload.run_id or payload.displayed_context.get("activeRunId")
@@ -234,6 +297,7 @@ async def execute_contextual_chat(
         symbol=clean_symbol,
         run_id=persisted_run_id,
         active_route=response.active_route,
+        token_usage=response.token_usage,
     )
 
 
@@ -301,6 +365,7 @@ def get_latest_macro_workbench(
             executive_summary=run_row.executive_summary,
             vote_breakdown=run_row.vote_breakdown or {},
             created_at=run_row.created_at,
+            token_usage=_to_token_usage_dto(run_row),
         )
         if run_row
         else None
@@ -330,6 +395,55 @@ async def execute_macro_workbench_run(
     """Execute the 3 Watchlist-derived Macroeconomics specialists with mandatory search citations and persist."""
     user_id = user.id if user else 1
     clean_bench = (payload.benchmark_symbol or "^SPX").strip().upper()
+    ai_cfg = sys_repo.get_ai_runtime_config(db)
+
+    if ai_cfg.daily_reuse_enabled and not payload.force_refresh:
+        existing_today = committee_repo.find_today_live_run(db=db, symbol="MACRO")
+        if existing_today is not None:
+            latest_payload = committee_repo.get_latest_macro_workbench_payload(
+                db=db,
+                benchmark_symbol=clean_bench,
+                user_id=user_id,
+            )
+            reused_run = latest_payload["run"]
+            if reused_run is not None:
+                reused_summary = CommitteeRunSummaryResponse(
+                    id=reused_run.id,
+                    user_id=reused_run.user_id,
+                    symbol=reused_run.symbol,
+                    provider=reused_run.provider,
+                    model=reused_run.model,
+                    consensus_bias=reused_run.consensus_bias,  # type: ignore[arg-type]
+                    consensus_confidence=reused_run.consensus_confidence,
+                    executive_summary=reused_run.executive_summary,
+                    vote_breakdown=reused_run.vote_breakdown or {},
+                    created_at=reused_run.created_at,
+                    token_usage=_to_token_usage_dto(reused_run),
+                    reused_today_run=True,
+                    reused_message=(
+                        f"Reused today's live Macroeconomics analysis (Run #{reused_run.id}). "
+                        f"Enable Force Refresh to execute a new run."
+                    ),
+                )
+                return MacroWorkbenchResponse(
+                    run=reused_summary,
+                    reused_today_run=True,
+                    reused_message=reused_summary.reused_message,
+                    outputs=[AgentAnalystOutputResponse.model_validate(item) for item in latest_payload["outputs"]],
+                    past_outputs=[
+                        AgentAnalystOutputResponse.model_validate(item) for item in latest_payload["past_outputs"]
+                    ],
+                    benchmark_symbol=latest_payload["benchmark_symbol"],
+                    watchlist_symbols=latest_payload["watchlist_symbols"],
+                    watchlist_exposure=latest_payload["watchlist_exposure"],
+                    benchmark_snapshots=[
+                        WatchlistIndexSnapshotItem.model_validate(item)
+                        for item in latest_payload["benchmark_snapshots"]
+                    ],
+                    fx_rates=[LiveFxRateItem.model_validate(item) for item in latest_payload["fx_rates"]],
+                    chart_candles=latest_payload["chart_candles"],
+                    intraday_candles=latest_payload["intraday_candles"],
+                )
 
     past_outputs = committee_repo.get_past_outputs_for_symbol(
         db=db,
@@ -349,6 +463,8 @@ async def execute_macro_workbench_run(
         fx_rates=ctx["fx_rates"],
         benchmark_snapshots=ctx["benchmark_snapshots"],
         past_outputs=past_outputs,
+        ai_config=ai_cfg,
+        lookback_runs=payload.lookback_runs,
     )
     run_row, output_rows = committee_repo.create_committee_run_with_outputs(
         db=db,
@@ -367,6 +483,7 @@ async def execute_macro_workbench_run(
         vote_breakdown=run_row.vote_breakdown or {},
         created_at=run_row.created_at,
         fallback_warning=orchestration_result.get("fallback_warning"),
+        token_usage=_to_token_usage_dto(run_row),
     )
     return MacroWorkbenchResponse(
         run=run_summary,
